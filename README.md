@@ -131,16 +131,16 @@ ones). Besides `install`: `rollback`, `linktest` and `migrate`.
 
 `xmgr.c` draws each fit's plot by running a Grace-compatible program on
 the fit's curves, data and Grace parameter file (`fitN.agr-par`). It uses
-[plot-go](https://github.com/fitteia/OneFit-Engine-plot) when it is on the
-PATH and the device is one plot-go writes (EPS - what OneFit asks for -
-PostScript, PDF, SVG): plot-go draws Grace projects without Grace and takes
+[OFE-Plot (`plot-go`)](https://github.com/fitteia/OneFit-Engine-plot) when it is on the
+PATH and the device is one OFE-Plot writes (EPS - what OneFit asks for -
+PostScript, PDF, SVG): OFE-Plot draws Grace projects without Grace and takes
 gracebat's command line. Otherwise it runs Grace (`grace`, `gracebat` on
 macOS), as before. `OFE_PLOTTER=grace` forces Grace, `OFE_PLOTTER=plot-go`
-plot-go. A plot without a parameter file goes to plot-go too when it is
+OFE-Plot. A plot without a parameter file goes to OFE-Plot too when it is
 v1.2.0-pre3 or later, which scales bare data itself (OneFit's `--autox`
-rule, in OneFit's style); with an older plot-go it stays on Grace (forcing
-plot-go there warns and uses Grace). A PDF plot is EPS converted by
-`epstopdf` (Ghostscript), except that plot-go v1.2.0-pre4 or later writes
+rule, in OneFit's style); with an older OFE-Plot it stays on Grace (forcing
+OFE-Plot there warns and uses Grace). A PDF plot is EPS converted by
+`epstopdf` (Ghostscript), except that OFE-Plot v1.2.0-pre4 or later writes
 the PDF itself, its standard fonts embedded as Ghostscript embeds them -
 no `epstopdf` or Ghostscript - and the EPS as well (OneFit-GUI reads the
 plot's crop from it). A failed plot - data preparation, plotter or
