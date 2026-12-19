@@ -88,13 +88,11 @@ static int run_fit_spawn(int k)
         NULL
     };
 
-    /* The child's environment: ours plus ONEFITE_NO_RESIDUES=1, so this
-       one-block run doesn't write fit-residues-1.res into the shared folder
-       (it overwrote block 1's residues; see gfit_outpg). Only its fit%d.out
-       is read back. */
+    /* Each child writes its own fit%d.out. The parent owns the point
+       residuals and function-pointer table in the shared folder. */
     int n_env = 0;
     while (environ[n_env] != NULL) n_env++;
-    char **envp = malloc((n_env + 2) * sizeof(char *));
+    char **envp = malloc((n_env + 3) * sizeof(char *));
     if (envp == NULL) {
         posix_spawn_file_actions_destroy(&actions);
         close(fd_in);
@@ -103,7 +101,8 @@ static int run_fit_spawn(int k)
     }
     for (int e = 0; e < n_env; e++) envp[e] = environ[e];
     envp[n_env] = "ONEFITE_NO_RESIDUES=1";
-    envp[n_env + 1] = NULL;
+    envp[n_env + 1] = "ONEFITE_NO_POINTER_FILE=1";
+    envp[n_env + 2] = NULL;
 
     int ret = posix_spawn(&pid, PROGNAME, &actions, NULL, argv, envp);
 

@@ -212,7 +212,7 @@ int minuit_(void fcn(int *npar, double g[], double *f, double par[], int *iflag)
 
 #define START_INITIALIZE \
 ({\
-    pointers_file = openf("gfitn.ptr","w");\
+    pointers_file = getenv("ONEFITE_NO_POINTER_FILE") ? NULL : openf("gfitn.ptr","w");\
     foptions = (Foption *) Malloc((unsigned) sizeof(Foption));\
     Nfuncoes = 0;\
 })
@@ -220,7 +220,7 @@ int minuit_(void fcn(int *npar, double g[], double *f, double par[], int *iflag)
 #define CLOSE_INITIALIZE \
 ({\
     printf("%d functions in memory during the gfitn run.\n",Nfuncoes);\
-    fclose(pointers_file);\
+    if (pointers_file) fclose(pointers_file);\
 })
 
 #define NEW_ENTRY(a,b,c,d) \
@@ -232,7 +232,7 @@ int minuit_(void fcn(int *npar, double g[], double *f, double par[], int *iflag)
     foptions[Nfuncoes].comment = (d); \
     Nfuncoes++; \
     foptions = (Foption *) Realloc(foptions,(unsigned) (Nfuncoes+1)*sizeof(Foption)); \
-    fprintf(pointers_file,"%s %p %d # %s\n",(a), (b), (c), (d)); \
+    if (pointers_file) fprintf(pointers_file,"%s %p %d # %s\n",(a), (b), (c), (d)); \
     if(list_flag) printf("%s %p %d # %s\n",(a), (b), (c), (d)); \
 })   
 
