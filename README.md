@@ -12,6 +12,7 @@ predates the split and traces the real history of these files, not a fresh impor
 **OneFit Engine suite credit**
 
 Created and maintained by Pedro Sebastião, with development assistance from Claude and Codex.
+The earliest documented assistance dates to 16 August 2026 for Claude and 21 August 2026 for Codex.
 
 ## Layout
 
