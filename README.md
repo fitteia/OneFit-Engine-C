@@ -9,6 +9,10 @@ non-linear least-squares fit.
 Extracted from `OneFit-Engine`'s own `C/` subtree via `git subtree split`, so this repo's history
 predates the split and traces the real history of these files, not a fresh import.
 
+**OneFit Engine suite credit**
+
+Created and maintained by Pedro Sebastião, with development assistance from Claude and Codex.
+
 ## Layout
 
 - **`core/onefit-3.1/`** - the main engine: MINUIT driver (`gfitn.c`), data/parameter I/O, the
