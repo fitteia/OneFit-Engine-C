@@ -11,7 +11,9 @@
 #     values and layout are API);
 #   - function-like macros and functions defined in a header (static helpers):
 #     name and parameters only, since their body is code compiled into each
-#     fit, not something extensions call into.
+#     fit, not something extensions call into;
+#   - macros without parameters whose whole value is a ({ ... }) statement
+#     block (START_INITIALIZE): the name only, for the same reason.
 #
 #   perl tools/api.pl check  [--c-root DIR]   exit 0: consistent; 1: act
 #   perl tools/api.pl accept [--c-root DIR]   record the API, set LIBNUMBER
@@ -70,6 +72,15 @@ sub squash {
     return $s;
 }
 
+# A macro without parameters that is one ({ ... }) block is code, like a
+# function-like macro's body: only its name counts. Applied to the snapshot
+# too, so one recorded with the block in full still compares.
+sub block_macro {
+    my ($d) = @_;
+    $d =~ s/^((?:\S+: )?#define \w+)\(\{.*\}\)$/$1({...})/;
+    return $d;
+}
+
 # Normalised declarations of one header, as "file: declaration" lines.
 sub declarations {
     my ($file, $text) = @_;
@@ -81,7 +92,7 @@ sub declarations {
         if ($line =~ /^\s*#\s*define\s+(\w+\([^)]*\))/) {
             push @out, '#define ' . squash($1) . '...';   # function-like: name and parameters
         } elsif ($line =~ /^\s*#\s*define\s+(.*)$/) {
-            push @out, '#define ' . squash($1);
+            push @out, block_macro('#define ' . squash($1));
         } elsif ($line =~ /^\s*#/) {
             next;   # includes and conditionals: both branches' declarations count
         } else {
@@ -133,7 +144,7 @@ sub read_snapshot {
     my ($ver, @api);
     for (split /\n/, slurp($p)) {
         if (/^# LIBNUMBER (\S+)$/) { $ver = $1 }
-        elsif (/\S/ && !/^#/)      { push @api, $_ }
+        elsif (/\S/ && !/^#/)      { push @api, block_macro($_) }
     }
     return ($ver, \@api);
 }

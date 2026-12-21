@@ -124,6 +124,29 @@ sub edit { my ($p, $from, $to) = @_; my $s = slurp($p); $s =~ s/\Q$from\E/$to/ o
     like((run('check', $c4))[1], qr/needs LIBNUMBER 6\.0\.0/, 'a changed constant: new major');
 }
 {
+    # a ({ ... }) block macro is code compiled into each fit: only its name counts
+    my $block = "#define START \\\n({\\\n    f = openf(\"a.ptr\",\"a\");\\\n    n = 0;\\\n})\n";
+    my $c = tree();
+    my $h = "$c/core/onefit-3.1/core.h";
+    spew($h, slurp($h) . $block);
+    run('accept', $c);
+    my $snap = slurp("$c/api/core-api.txt");
+    like($snap, qr/^core\/onefit-3\.1\/core\.h: #define START\(\{\.\.\.\}\)$/m, 'a block macro: name only');
+    edit($h, 'f = openf("a.ptr","a");', 'f = getenv("NO") ? NULL : openf("a.ptr","a");');
+    is((run('check', $c))[0], 0, 'a changed block: no change');
+
+    # a snapshot recorded before this rule has the block in full
+    $snap =~ s/START\(\{\.\.\.\}\)/START({f=openf("a.ptr","a");n=0;})/ or die 'no START';
+    spew("$c/api/core-api.txt", $snap);
+    is((run('check', $c))[0], 0, '...also against a snapshot with the block in full');
+
+    edit($h, '#define START', '#define BEGIN');
+    like((run('check', $c))[1], qr/removed: .*START.*added: .*BEGIN.*needs LIBNUMBER 6\.0\.0/s, 'a renamed block macro: new major');
+    edit($h, '#define BEGIN', '#define START');
+    edit($h, '#define NMAX 100', '#define NMAX (200)');
+    like((run('check', $c))[1], qr/removed: .*NMAX 100.*needs LIBNUMBER 6\.0\.0/s, 'a constant is still compared in full');
+}
+{
     # LIBNUMBER set by hand
     my $c = tree();
     run('accept', $c);

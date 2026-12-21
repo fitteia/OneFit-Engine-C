@@ -34,14 +34,14 @@ core/onefit-3.1/fitutil.h: void puti(int i);
 core/onefit-3.1/fitutil.h: void*Malloc(unsigned int size);
 core/onefit-3.1/fitutil.h: void*Realloc(void*ptr,unsigned int size);
 core/onefit-3.1/globals.h: #define CALLOFF(function,x,y,par_names,number_parameters)...
-core/onefit-3.1/globals.h: #define CLOSE_INITIALIZE({printf("%d functions in memory during the gfitn run.\n",Nfuncoes);fclose(pointers_file);})
+core/onefit-3.1/globals.h: #define CLOSE_INITIALIZE({...})
 core/onefit-3.1/globals.h: #define FTOTAL(x,y)...
 core/onefit-3.1/globals.h: #define GETPAR(a,b)...
 core/onefit-3.1/globals.h: #define LINPAR 0
 core/onefit-3.1/globals.h: #define NEW_ENTRY(a,b,c,d)...
 core/onefit-3.1/globals.h: #define NO 0
 core/onefit-3.1/globals.h: #define NOLINPAR 1
-core/onefit-3.1/globals.h: #define START_INITIALIZE({pointers_file=openf("gfitn.ptr","a");})
+core/onefit-3.1/globals.h: #define START_INITIALIZE({...})
 core/onefit-3.1/globals.h: #define YES 1
 core/onefit-3.1/globals.h: FILE*openf(char fname[],char mode[]);
 core/onefit-3.1/globals.h: char**buffer_lines(FILE*file,int nlines,int*nchar_line);

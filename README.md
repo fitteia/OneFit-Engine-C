@@ -180,7 +180,8 @@ It changes rarely - fixes and internal changes are tracked by git commits alone:
 You don't have to remember when to change it. `make api-check` compares what the installed
 headers declare (functions, constants, struct layouts) with the snapshot in
 [`api/core-api.txt`](api/core-api.txt), recorded for the current `LIBNUMBER`. Comments, spacing
-and the bodies of functions or function-like macros defined in headers don't count. If something
+and the bodies of functions, function-like macros and `({ ... })` block macros defined in headers don't
+count. If something
 was added it asks for a new minor, if something was removed or changed a new major, and shows
 what differs:
 
