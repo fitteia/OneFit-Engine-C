@@ -46,6 +46,9 @@ my %DEVICE = (pdf => 'PDF', eps => 'EPS', ps => 'PostScript', svg => 'SVG',
 # inside a formula's own eval are not affected.
 # ($^S is undef while a formula compiles, true inside an eval: both left alone)
 $SIG{__DIE__} = sub { return if !defined $^S || $^S; print STDERR $_[0]; exit 1 };
+# A file-size limit makes a write fail (an error pcop reports) instead of
+# killing pcop half way.
+$SIG{XFSZ} = q{IGNORE} if exists $SIG{XFSZ};
 
 my %opt = (b => 1, e => 1e20, F => '%g', comment => undef);
 my @in_opt;
@@ -241,13 +244,30 @@ sub stage {
     require File::Temp;
     my ($h, $tmp) = File::Temp::tempfile('.pcop-XXXXXX', DIR => dirname($target),
         SUFFIX => $suffix // '', UNLINK => 0);
-    push @PENDING, [$tmp, $target];
+    push @PENDING, [$tmp, $target, $h];
     return ($h, $tmp);
 }
 
+# close_out(FH, FILE): an output finished; a write or close that failed (disk
+# full, file-size limit, quota, I/O error) ends the run before anything is
+# renamed, so FILE and every other file keep what they had.
+sub close_out {
+    my ($fh, $f) = @_;
+    return if $is_std->($f);
+    close $fh or die "pcop: cannot write $f: $! (nothing written; $f unchanged)\n";
+}
+
 # Every staged file renamed onto its name, with the mode the file had (a new
-# one: as open would make it), then exit 0.
+# one: as open would make it), then exit 0. First every staged file still
+# open is closed and the standard output flushed: one failed write and no
+# file is renamed.
 sub finish {
+    for my $p (@PENDING) {
+        my ($tmp, $f, $h) = @$p;
+        next unless defined $h && defined fileno $h;
+        close $h or die "pcop: cannot write $f: $! (nothing written; $f unchanged)\n";
+    }
+    close STDOUT or die "pcop: cannot write the standard output: $!\n";
     my $umask = umask;
     while (my $p = shift @PENDING) {
         my ($tmp, $f) = @$p;
@@ -393,8 +413,10 @@ sub make_plot {
     }
     require File::Temp;
     my $tmp = File::Temp->new(TEMPLATE => 'pcop-plot-XXXXXX', SUFFIX => '.dat', TMPDIR => 1);
-    print $tmp $data;
-    close $tmp;
+    unless ((print $tmp $data) && close $tmp) {
+        warn "pcop: -p: cannot write the plot data: $! (no plot; $plotfile unchanged)\n";
+        return;
+    }
     my @set = lc $opt{p} eq 'nxy' ? ('-nxy', "$tmp") : ('-settype', lc $opt{p}, "$tmp");
     my ($ext) = $plotfile =~ /(\.[^.\/]+)$/;
     my ($ph, $staged) = stage($plotfile, $ext);
@@ -650,7 +672,7 @@ sub run_create {
         plot_add($r);
     }
     print $fh $opt{footer} if $opt{footer};
-    close $fh unless $is_std->($out);
+    close_out($fh, $out);
     make_plot($out, [], $opt{plotfile});
 }
 
@@ -702,7 +724,7 @@ sub run_pcop {
         }
     }
     print $fh $opt{footer} if $opt{footer};
-    close $fh unless $is_std->($out);
+    close_out($fh, $out);
     make_plot($out, [$in], $opt{each} ? each_plotfile($in, $EACH_N) : $opt{plotfile});
 }
 
@@ -781,7 +803,7 @@ sub run_join {
         $ln++;
     }
     print $fh $opt{footer} if $opt{footer};
-    close $fh unless $is_std->($out);
+    close_out($fh, $out);
     make_plot($out, $ins, $opt{plotfile});
 }
 
@@ -812,7 +834,7 @@ sub run_stack {
         }
     }
     print $fh $opt{footer} if $opt{footer};
-    close $fh unless $is_std->($out);
+    close_out($fh, $out);
     make_plot($out, $ins, $opt{plotfile});
 }
 
@@ -953,7 +975,7 @@ sub run_fits {
         }
     }
     print $fh $opt{footer} if $opt{footer};
-    close $fh unless $is_std->($out);
+    close_out($fh, $out);
     make_plot($out, $ins, $opt{each} ? each_plotfile($ins->[0], $EACH_N) : $opt{plotfile});
 }
 
@@ -1009,7 +1031,7 @@ sub run_diff {
     push @missing, map { "$_ (only in $fb)" } sort keys %bb;
     warn "pcop: blocks not in both fits: @missing\n" if @missing;
     print $fh $opt{footer} if $opt{footer};
-    close $fh unless $is_std->($out);
+    close_out($fh, $out);
 }
 
 # --set: a copy of a saved fit with changed settings; the input is never
@@ -1078,7 +1100,7 @@ sub run_set {
     $enc = $d->{'.raw-utf8'} ? $enc->utf8 : $enc->ascii;
     delete $d->{'.raw-utf8'};
     print $fh $enc->encode($d);
-    close $fh unless $is_std->($out);
+    close_out($fh, $out);
 }
 
 sub help {

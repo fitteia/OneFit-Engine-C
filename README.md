@@ -179,7 +179,8 @@ pcop of 2003 is installed next to it, unchanged, as `pcop-orig`.
   anything is written (`pcop-orig` empties it). Outputs and plots are
   written to temporary files next to them and renamed onto their names
   only when the whole run has succeeded, so a refusal, a formula that does
-  not compile or a failure halfway leaves every file as it was. A replaced
+  not compile, a failure halfway or a write that fails (full disk, quota,
+  file-size limit; status 1) leaves every file as it was. A replaced
   file keeps its mode; an output that is a symbolic link is written
   through it.
 - **Several data files** (a quoted glob like `'run*.dat'`, or `--in=FILE`

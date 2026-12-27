@@ -348,6 +348,58 @@ chmod 0755, "$dir/bin/plot-go";
     pcop(['b.dat', 'other.dat', 'c1']);
     ok(slurp('shared.dat') eq "kept\n" && slurp('other.dat') =~ /^1 \n3 \n/, 'an output hard-linked elsewhere is replaced, the other name keeps its contents');
 
+    # Codex re-audit 2026-12-27: a write that fails (here a file-size limit,
+    # as a full disk or a quota) ended with status 0 and a cut output in
+    # place of the previous one. Now every output mode stops with status 1
+    # before anything is renamed. The limit is set by the shell, SIGXFSZ
+    # left as it is: pcop itself turns the signal into a write error.
+    my $limited = sub {
+        my ($args) = @_;
+        return run(['-e', 'exec "/bin/sh", "-c", q{ulimit -f 1 || exit 125; exec "$@"}, "sh", @ARGV',
+                    $^X, $NEW, @$args]);
+    };
+    my (undef, undef, $can) = $limited->(['--version']);
+    SKIP: {
+        skip 'the shell cannot set a file-size limit', 14 if $can == 125;
+        my $big = '--header=#' . ('x' x 3000) . '\n';
+        my $prev = "previous fit\n";
+        my $failed = sub {   # (label, [args], file => content, ...)
+            my ($label, $args, %files) = @_;
+            spew($_, $files{$_}) for keys %files;
+            my (undef, $e, $st) = $limited->($args);
+            my @changed = grep { slurp($_) ne $files{$_} } sort keys %files;
+            ok($st == 1 && !@changed && $e =~ /cannot write/, $label)
+                or diag "exit $st, changed: @changed, stderr: $e";
+        };
+        $failed->('write error: one file, the previous output kept', [$big, 'b.dat', 'old.dat', 'c1', 'c2'], 'old.dat' => $prev);
+        $failed->('write error: -C', [$big, '-C', '0:1:3', 'old.dat', 'c1'], 'old.dat' => $prev);
+        $failed->('write error: --join', [$big, '--in', 'a.dat', '--in', 'b.dat', 'old.dat', 'f1.c1'], 'old.dat' => $prev);
+        $failed->('write error: --stack', [$big, '--stack', '--in', 'a.dat', '--in', 'b.dat', 'old.dat', 'c1'], 'old.dat' => $prev);
+        $failed->('write error: saved fits', [$big, '../f1.json', 'old.dat', 'TAG', 'a_'], 'old.dat' => $prev);
+        $failed->('write error: --diff', [$big, '--diff', '--in', '../f1.json', '--in', '../f2.json', 'old.dat'], 'old.dat' => $prev);
+        my %bigfit = (%$fit, Notes => 'n' x 3000);
+        spew('big.json', $enc->encode(\%bigfit));
+        $failed->('write error: --set', ['--set', 'a_=2.5', 'big.json', 'old.json'], 'old.json' => $prev);
+        $failed->('write error: -p, the output and the previous plot kept',
+            [$big, '-p', 'xy', '--plotfile=old.pdf', 'b.dat', 'old.dat', 'c1', 'c2'], 'old.dat' => $prev, 'old.pdf' => $prev);
+        spew('long.dat', join('', map { "$_ " . 2 * $_ . "\n" } 1 .. 1000));
+        $failed->('write error: --each, a later file fails, the earlier output not replaced either',
+            ['--noprov', '--each={name}-w.dat', '--in', 'a.dat', '--in', 'long.dat', 'c1', 'c2'],
+            'a-w.dat' => $prev, 'long-w.dat' => $prev);
+        my (undef, $e, $st) = $limited->([$big, 'b.dat', '.', 'c1']);
+        ok($st == 1 && $e =~ /cannot write the standard output/, 'write error: the standard output, status 1')
+            or diag "exit $st, stderr: $e";
+        my (undef, undef, $ok) = $limited->(['--noprov', 'b.dat', 'small.dat', 'c1']);
+        ok($ok == 0 && slurp('small.dat') eq "1 \n3 \n", 'under the same limit a small output is written');
+        unlink 'old.dat', 'old.json', 'old.pdf', 'a-w.dat', 'long-w.dat', 'small.dat';
+        my ($o, $e2, $s2) = run(['-e', 'exec "/bin/sh", "-c", q{ulimit -f 1 || exit 125; exec "$@"}, "sh", @ARGV',
+                                $^X, $NEW, $big, 'b.dat', 'fresh.dat', 'c1']);
+        ok($s2 == 1 && !-e 'fresh.dat', 'write error: a new output is not made at all');
+        is(join(' ', glob('.pcop-* ../.pcop-*')), '', 'write error: no temporary file left behind');
+        my (undef, undef, $s3) = pcop([$big, 'b.dat', 'unlimited.dat', 'c1']);
+        ok($s3 == 0 && -s 'unlimited.dat' > 3000, 'without the limit the same run writes the file');
+    }
+
     is(join(' ', glob('.pcop-* ../.pcop-*')), '', 'no temporary file left behind');
     chdir $dir or die;
 }
