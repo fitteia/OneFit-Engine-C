@@ -166,15 +166,22 @@ pcop of 2003 is installed next to it, unchanged, as `pcop-orig`.
   its output, byte for byte (`tools/test_pcop.t` checks this). Each
   formula is compiled once instead of evaluated on every line: about four
   times faster on 200,000 lines. Three differences: a formula that is not
-  valid Perl is refused before any output (`pcop-orig` prints 0 for it), an
-  output file that is also the input is refused (`pcop-orig` empties it),
-  and `-p
-  TYPE` draws the rows pcop sent to xmgrace with `plot-go` (OFE-Plot, with
+  valid Perl is refused before any output (`pcop-orig` prints 0 for it),
+  existing files are never lost (below), and `-p TYPE` draws the rows pcop sent to xmgrace with `plot-go` (OFE-Plot, with
   OFE's plot template) into a file - `OUT.pdf`, or `--plotfile=NAME` (.pdf,
   .eps, .svg, .png, .tiff) - instead of opening an xmgrace window; several
   files or saved fits are sets of their own. `PCOP_PLOT_GO` names the
   plot-go to use (empty: none); otherwise PATH, the directory pcop is in,
   then `/opt/onefite-go/bin` and `/opt/onefite-rakupp/bin`.
+- **Existing files are kept:** an output or plot file that is a file of
+  the same run - an input (by any name, symbolic or hard link), another
+  output or another plot, across a whole `--each` batch - is refused before
+  anything is written (`pcop-orig` empties it). Outputs and plots are
+  written to temporary files next to them and renamed onto their names
+  only when the whole run has succeeded, so a refusal, a formula that does
+  not compile or a failure halfway leaves every file as it was. A replaced
+  file keeps its mode; an output that is a symbolic link is written
+  through it.
 - **Several data files** (a quoted glob like `'run*.dat'`, or `--in=FILE`
   repeated): side by side by default, like `ccat a b | pcop-orig` but with
   columns numbered straight through, no line-length or file-count limit,

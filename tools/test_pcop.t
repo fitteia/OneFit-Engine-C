@@ -216,10 +216,12 @@ chmod 0755, "$dir/bin/plot-go";
     pcop(['-p', 'xydy', '--plotfile=e.png', '-b', 4, 'in.dat', 'res.dat', 'c1', 'c2', 'sqrt(c2)']);
     @args = split /\n/, slurp('plotgo.args');
     ok($args[0] eq '-settype' && $args[1] eq 'xydy' && $args[3] eq '-hdevice' && $args[4] eq 'PNG'
-       && $args[-1] eq 'e.png' && slurp('e.png') eq "plot\n", '-p xydy --plotfile=e.png: -settype, PNG device, that file');
+       && $args[-1] =~ m{^(?:\./)?\.pcop-\w+\.png$} && slurp('e.png') eq "plot\n" && !-e $args[-1],
+       '-p xydy --plotfile=e.png: -settype, PNG device, drawn beside e.png and renamed to it');
     like(slurp('plotgo.data'), qr/^# header comment\n\@ grace line\n1 2 3\n2 4 2 \n/, '-p: lines above -b go to the plot as pcop sent them');
+    unlink 'res.pdf';
     pcop(['-p', 'xy', 'in.dat', 'res.dat', 'c1', 'c2']);
-    is((split /\n/, slurp('plotgo.args'))[-1], 'res.pdf', '-p: plot named after the output file');
+    ok((split /\n/, slurp('plotgo.args'))[-1] =~ m{^(?:\./)?\.pcop-\w+\.pdf$} && slurp('res.pdf') eq "plot\n", '-p: plot named after the output file');
     pcop(['-p', 'xy', '--stack', '[ab].dat', 'st.dat', 'c1', 'c2']);
     is(slurp('plotgo.data'), "1 10 \n2 20 \n3 30 \n&\n1 100 \n2 200 \n3 300 \n", '-p --stack: one set per file');
     pcop(['-p', 'xy', '--in', 'f1.json', '--in', 'f2.json', 'fits.dat', 'dum_1', 'a_']);
@@ -255,6 +257,99 @@ chmod 0755, "$dir/bin/plot-go";
     }
     my (undef, $e, $st) = pcop(['--safe', '-C', '0:1:`ls`', '.', 'c1']);
     ok($st == 1 && $e =~ /not a formula of the OFE calculator/, '--safe also checks -C ranges');
+}
+
+# ------------------------------------------ existing files are never lost ---
+# Codex audit 2026-12-27: each of these lost or replaced a file at 30a331c.
+# An output or plot that is a file of the run (an input, by any name or
+# link, or another output or plot) is refused before anything is written;
+# outputs go to sibling temporary files renamed only after the whole run
+# succeeded, so a refusal or an error leaves every file as it was.
+{
+    local $ENV{PATH} = "$dir/bin:$ENV{PATH}";   # the stand-in plot-go
+    local $ENV{PCOP_TEST_DIR} = "$dir/keep";
+    mkdir "$dir/keep" or die;
+    chdir "$dir/keep" or die;
+    my $ref = "1 2\n3 4\n";
+    my $kept = sub {   # (label, [args], file => content, ...): refused, files unchanged
+        my ($label, $args, %files) = @_;
+        my (undef, $e, $st) = pcop($args);
+        my @changed = grep { slurp($_) ne $files{$_} } sort keys %files;
+        ok($st == 1 && !@changed, $label) or diag "exit $st, changed: @changed, stderr: $e";
+        return $e;
+    };
+
+    spew('a.dat', $ref); spew('a-out.dat', "7 8\n");
+    my $e = $kept->('--each: an output that is a later input is refused, that input kept',
+        ['--noprov', '--each={name}-out.dat', '--in', 'a.dat', '--in', 'a-out.dat', 'c1', 'c2'],
+        'a-out.dat' => "7 8\n", 'a.dat' => $ref);
+    like($e, qr/a-out\.dat is also an input file/, '... with the reason');
+    ok(!-e 'a-out-out.dat', '... and no output of the batch written');
+
+    spew('b.dat', $ref);
+    link 'b.dat', 'hard.dat' or die;
+    $kept->('a hard link of the input as output is refused, the input kept',
+        ['--noprov', 'b.dat', 'hard.dat', 'c1', 'c2'], 'b.dat' => $ref);
+    symlink 'b.dat', 'sym.dat' or die;
+    $kept->('a symbolic link to the input as output is refused',
+        ['b.dat', 'sym.dat', 'c1'], 'b.dat' => $ref);
+    $kept->('the input by another name (./, ../dir/) as output is refused',
+        ['b.dat', '../keep/./b.dat', 'c1'], 'b.dat' => $ref);
+    $kept->('--stack: a hard link of one input as output is refused',
+        ['--stack', '--in', 'a.dat', '--in', 'b.dat', 'hard.dat', 'c1'], 'b.dat' => $ref, 'a.dat' => $ref);
+
+    spew('signal.png', $ref);
+    $kept->('--plotfile = the input is refused, the input kept',
+        ['-p', 'xy', '--plotfile=signal.png', 'signal.png', 'res.dat', 'c1', 'c2'], 'signal.png' => $ref);
+    ok(!-e 'res.dat', '... and the output not written either');
+    spew('out.pdf', "previous fit\n");
+    $kept->('--plotfile = the output is refused, the previous file kept',
+        ['-p', 'xy', '--plotfile=out.pdf', 'b.dat', 'out.pdf', 'c1', 'c2'], 'out.pdf' => "previous fit\n");
+    spew('common.pdf', "previous fit\n");
+    $e = $kept->('--each: one --plotfile for every file is refused, the previous plot kept',
+        ['-p', 'xy', '--each={name}.out', '--plotfile=common.pdf', '--in', 'a.dat', '--in', 'b.dat', 'c1', 'c2'],
+        'common.pdf' => "previous fit\n");
+    like($e, qr/plot common\.pdf twice/, '... with the reason');
+    ok(!-e 'a.out' && !-e 'b.out', '... and no output of the batch written');
+    spew('2.png', $ref);
+    $kept->('--each: a plot that is another file\'s input is refused',
+        ['-p', 'xy', '--each={name}.out', '--plotfile={n}.png', '--in', '2.png', '--in', 'a.dat', 'c1', 'c2'],
+        '2.png' => $ref);
+
+    spew('old.dat', "previous fit\n");
+    $kept->('--safe: a formula that does not compile leaves the previous output',
+        ['--safe', 'b.dat', 'old.dat', 'c1+'], 'old.dat' => "previous fit\n");
+    $kept->('a Perl formula that does not compile leaves the previous output',
+        ['b.dat', 'old.dat', 'c1+'], 'old.dat' => "previous fit\n");
+    $kept->('--stack: the same', ['--stack', '--in', 'a.dat', '--in', 'b.dat', 'old.dat', 'c1+'], 'old.dat' => "previous fit\n");
+    $kept->('--join: the same', ['--in', 'a.dat', '--in', 'b.dat', 'old.dat', 'c1+'], 'old.dat' => "previous fit\n");
+    $kept->('saved fits: the same', ['../f1.json', 'old.dat', 'a_+'], 'old.dat' => "previous fit\n");
+    $kept->('-C: the same', ['-C', '0:1:3', 'old.dat', 'c1', 'c1+'], 'old.dat' => "previous fit\n");
+
+    spew('bad.json', "{\n");
+    spew('../f1-x.dat', "previous fit\n");
+    $kept->('--each: a file that fails halfway leaves the outputs already made unwritten',
+        ['--each=../{name}-x.dat', '--in', '../f1.json', '--in', 'bad.json', 'a_'], '../f1-x.dat' => "previous fit\n");
+    unlink '../f1-x.dat';
+
+    spew('mode.dat', "old\n");
+    chmod 0640, 'mode.dat';
+    my (undef, undef, $st) = pcop(['b.dat', 'mode.dat', 'c1']);
+    ok($st == 0 && ((stat 'mode.dat')[2] & 07777) == 0640 && slurp('mode.dat') =~ /^1 \n3 \n/, 'a replaced output keeps its mode');
+    pcop(['b.dat', 'new.dat', 'c1']);
+    is((stat 'new.dat')[2] & 07777, 0666 & ~umask, 'a new output gets the mode open gives');
+
+    spew('target.dat', "old\n");
+    symlink 'target.dat', 'via.dat' or die;
+    pcop(['b.dat', 'via.dat', 'c1']);
+    ok(-l 'via.dat' && slurp('target.dat') =~ /^1 \n3 \n/, 'an output that is a symbolic link is written through it, as pcop did');
+    spew('shared.dat', "kept\n");
+    link 'shared.dat', 'other.dat' or die;
+    pcop(['b.dat', 'other.dat', 'c1']);
+    ok(slurp('shared.dat') eq "kept\n" && slurp('other.dat') =~ /^1 \n3 \n/, 'an output hard-linked elsewhere is replaced, the other name keeps its contents');
+
+    is(join(' ', glob('.pcop-* ../.pcop-*')), '', 'no temporary file left behind');
+    chdir $dir or die;
 }
 
 done_testing();
