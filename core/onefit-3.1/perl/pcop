@@ -1,247 +1,1046 @@
 #!/usr/bin/perl
-#     
+#
 #     Copyright (c) 2003-2026 Pedro José Oliveira Sebastião.
 #
 #     This program is distributed under the Artistic License 2.0.
 #     See the repository's LICENSE file for the complete terms.
 #
-#
-# Pedro J. O. Sebastiao, Dec. 2003
-#
-#$Id: pcop,v 1.21 2005/03/21 12:31:31 pedros Exp $
+# pcop 2: the original pcop (2003, kept installed unchanged as pcop-orig)
+# with each formula compiled once, several input files, saved fits (.json)
+# read by parameter name, copies of saved fits with changed settings, fit
+# comparison, plots by plot-go and a restricted formula mode. Every
+# command line of the original gives its output, byte for byte
+# (tools/test_pcop.t).
 
+use strict;
+use warnings;
 use Getopt::Long;
-use Math::Trig;
+use JSON::PP ();
+use File::Basename qw(basename dirname);
+use File::Glob qw(bsd_glob);
+use Cwd qw(abs_path);
+use POSIX ();
+use Math::Trig;   # as pcop: acos, tan, pi, deg2rad, ... in formulas
 
-help() unless (@ARGV);
+our $VERSION = '2.0.0';
 
-$opt_b=1;
-$opt_e=1e20;
-$opt_F="%g";
-$opt_h="";
-$opt_nt="";
-$opt_p="";
-$opt_nb="";
-$opt_ntb="";
-$opt_create="";
-$opt_footer="";
-$opt_header="";
+# Formulas run in package main with strict off, as pcop's eval did; these
+# package variables are what a formula sees (pcop's names: @c, $ln, $line,
+# $i, $_).
+our (@c, @F, $ln, $line, $i, %V, %E, %PMIN, %PMAX, %FREE);
 
-GetOptions("header=s","footer=s","comment=s","clean","p=s","b=i","e=i","h","F=s","nt","nb","ntb","create|C=s");
-if($opt_h){
-  help();
+# Set before the main code runs (it exits before reaching the subs below).
+my @SAFE_FN = qw(abs int sqrt log10 log exp sin cos atan2);  # OFE's calculator
+my $warned_runtime = 0;
+our %PARAMS;   # parameter names of the saved fits read (for --err)
+our $EACH_N;   # --each: the number of the file being written
+my %DEVICE = (pdf => 'PDF', eps => 'EPS', ps => 'PostScript', svg => 'SVG',
+              png => 'PNG', tif => 'TIFF', tiff => 'TIFF');   # -p plot files
+
+# A refusal exits with status 1 (not Perl's errno-based status); errors
+# inside a formula's own eval are not affected.
+# ($^S is undef while a formula compiles, true inside an eval: both left alone)
+$SIG{__DIE__} = sub { return if !defined $^S || $^S; print STDERR $_[0]; exit 1 };
+
+my %opt = (b => 1, e => 1e20, F => '%g', comment => undef);
+my @in_opt;
+my @set;
+
+# pcop's own options first, spelt and parsed as pcop parses them (Getopt::Long
+# defaults: case-insensitive, single dash allowed, unique abbreviations). New
+# options start with letters no pcop option starts with, or are longer than
+# any abbreviation of one, so every pcop command line parses as before.
+GetOptions(
+    'header=s' => \$opt{header}, 'footer=s' => \$opt{footer},
+    'comment=s' => \$opt{comment}, 'clean' => \$opt{clean},
+    'p=s' => \$opt{p}, 'b=i' => \$opt{b}, 'e=i' => \$opt{e},
+    'h' => \$opt{h}, 'F=s' => \$opt{F}, 'nt' => \$opt{nt}, 'nb' => \$opt{nb},
+    'ntb' => \$opt{ntb}, 'create|C=s' => \$opt{create},
+    # new in pcop 2
+    'in=s' => \@in_opt, 'join' => \$opt{join}, 'key=s' => \$opt{key},
+    'each=s' => \$opt{each}, 'stack' => \$opt{stack},
+    'data' => \$opt{data}, 'provenance!' => \$opt{prov},
+    'set=s' => \@set, 'diff' => \$opt{diff}, 'safe' => \$opt{safe},
+    'err' => \$opt{err}, 'version' => \$opt{version}, 'plotfile=s' => \$opt{plotfile},
+) or warn "pcop: an unknown option was left out (pcop -h for help)\n";
+
+if ($opt{version}) { print "pcop $VERSION\n"; exit 0 }
+help() if $opt{h} || (!@ARGV && !@in_opt);
+
+$opt{header} = header_text($opt{header}, 'HeaderFile') if $opt{header};
+$opt{footer} = header_text($opt{footer}, 'FooterFile') if $opt{footer};
+# -p TYPE: pcop showed its rows in xmgrace; pcop draws them with plot-go
+# (OFE-Plot, gracebat's command line, OFE's plot template) into a file.
+our $PLOT;
+if (defined $opt{p} && length $opt{p}) {
+    die "pcop: -p takes a set type: nxy, xy, xydx, xydy, xydxdx, xydydy, xydxdy, xydxdxdydy\n"
+        unless $opt{p} =~ /^(nxy|xy|xydx|xydy|xydxdx|xydydy|xydxdy|xydxdxdydy)$/i;
+    die "pcop: -p plots table rows; it does not go with --set or --diff\n" if @set || $opt{diff};
+    plot_device($opt{plotfile}) if defined $opt{plotfile} && !$opt{each};
+    $PLOT = '';
+}
+elsif (defined $opt{plotfile}) {
+    die "pcop: --plotfile goes with -p TYPE\n";
 }
 
-if($opt_header){
-    if($opt_header =~ /HeaderFile=(.+)/){
-	open(HFile,"<$1") || die "can't open $1 $!\n";
-	$opt_header="";
-	while(<HFile>) {
-	    $opt_header .= $_;
-	}
-	close(HFile);
-    }
-    else {
-	$opt_header =~ s/\\n/\n/g;
-    }
-}
-if($opt_footer){
-    if($opt_footer =~ /FooterFile=(.+)/){
-	open(FFile,"<$1") || die "can't open $1 $!\n";
-	$opt_footer="";
-	while(<FFile>) {
-	    $opt_footer .= $_;
-	}
-	close(FFile);
-    }
-    else {
-	$opt_footer =~ s/\\n/\n/g;
-    }
+my $SAFE = $opt{safe};
+
+# ---------------------------------------------------------------- inputs ---
+
+my $is_std = sub { $_[0] =~ /^-|\.$/ };   # pcop's test for stdin/stdout
+
+if ($opt{create}) {
+    die "pcop: -C makes a file from nothing; give no input files\n" if @in_opt;
+    my $out = shift @ARGV;
+    die "pcop: -C needs an output file name\n" unless defined $out;
+    run_create($out, [@ARGV]);
+    exit 0;
 }
 
-unless ($opt_create){
-  my $file_in = shift @ARGV;
-  if ($file_in =~ /^-|\.$/){
-    open (FILEIN,"<-");
-  }
-  else{
-    open (FILEIN,"<$file_in") || die "can't open $file_in$!\n";
-  }
+my @inputs = map { expand($_) } @in_opt;
+my $positional_in;
+if (!@in_opt) {
+    $positional_in = shift @ARGV;
+    die "pcop: no input file\n" unless defined $positional_in;
+    @inputs = expand($positional_in);
+}
+die "pcop: no input file matches\n" unless @inputs;
+
+if (@set) {
+    die "pcop: --set works on one saved fit (.json)\n" unless @inputs == 1 && is_json($inputs[0]);
+    my $out = shift @ARGV;
+    die "pcop: --set needs an output file\n" unless defined $out;
+    die "pcop: --set takes no columns\n" if @ARGV;
+    run_set($inputs[0], $out, \@set);
+    exit 0;
 }
 
-my $file_out = shift @ARGV;
+if ($opt{diff}) {
+    die "pcop: --diff compares two saved fits (.json)\n"
+        unless @inputs == 2 && is_json($inputs[0]) && is_json($inputs[1]);
+    my $out = shift @ARGV;
+    die "pcop: --diff needs an output file\n" unless defined $out;
+    die "pcop: --diff takes no columns\n" if @ARGV;
+    run_diff(@inputs, $out);
+    exit 0;
+}
 
-if ($file_out =~ /^-|\.$/){
-  open (FILEOUT,">-") || die "can't open $file_out $!\n";
+my $json = grep { is_json($_) } @inputs;
+die "pcop: saved fits (.json) and data files cannot be mixed in one run\n"
+    if $json && $json != @inputs;
+
+if ($opt{each}) {
+    my @cols = @ARGV;
+    my %seen;
+    for my $n (0 .. $#inputs) {
+        $EACH_N = $n + 1;
+        my $out = out_name($opt{each}, $inputs[$n], $n + 1);
+        die "pcop: --each makes $out twice; use {name}, {n} or {dir}\n" if $seen{$out}++;
+        if ($json) { run_fits([$inputs[$n]], $out, \@cols) }
+        else       { run_pcop($inputs[$n], $out, \@cols) }
+    }
+    exit 0;
+}
+
+my $out = shift @ARGV;
+die "pcop: no output file (use . for the standard output)\n" unless defined $out;
+my @cols = @ARGV;
+
+if ($json) {
+    die "pcop: --join/--key line up data files; saved fits are read block by block (--stack is the default)\n"
+        if $opt{join} || defined $opt{key};
+    run_fits(\@inputs, $out, \@cols);
+}
+elsif (@inputs == 1 && !$opt{stack} && !$opt{join} && !defined $opt{key}) {
+    run_pcop($inputs[0], $out, \@cols);
+}
+elsif ($opt{stack}) {
+    die "pcop: --stack and --join/--key cannot be used together\n" if $opt{join} || defined $opt{key};
+    run_stack(\@inputs, $out, \@cols);
 }
 else {
-  open (FILEOUT,">$file_out");
+    run_join(\@inputs, $out, \@cols);
+}
+exit 0;
+
+# --------------------------------------------------------------- helpers ---
+
+sub is_json { $_[0] =~ /\.json$/i }
+
+sub expand {
+    my ($arg) = @_;
+    return ($arg) if $is_std->($arg) || -e $arg || $arg !~ /[*?\[]/;
+    my @m = sort grep { -f $_ } bsd_glob($arg);
+    die "pcop: nothing matches $arg\n" unless @m;
+    return @m;
 }
 
-if($opt_p){
-  open (XMGROUT,">/tmp/XMGROUT.tmp") || die "can't open /tmp/XMGROUT.tmp file!\n";
-#  open (XMGROUT,">lixo");
-} 
-
-my @cmd=();
-
-foreach $i (0..$#ARGV){
-  $cmd[$i]=$ARGV[$i];
-  $cmd[$i] =~ s/c(\d+)/\$c[$1-1]/g;
-  $cmd[$i] =~ s/lnb/\$ln/g;
-#  print "$cmd[$i]\n";
+sub header_text {
+    my ($t, $word) = @_;
+    if ($t =~ /$word=(.+)/) {
+        my $f = $1;
+        open(my $h, '<', $f) or die "can't open $f $!\n";
+        local $/;
+        my $s = <$h>;
+        return defined $s ? $s : '';
+    }
+    $t =~ s/\\n/\n/g;
+    return $t;
 }
 
-if ($opt_create){
-  create();
-}
-else{
-  process();
-}
-if($opt_p =~ /nxy/){
-    system("xmgrace -nxy /tmp/XMGROUT.tmp &");
-}
-elsif($opt_p =~ /\S+/){
-    system("xmgrace -settype $opt_p /tmp/XMGROUT.tmp &");
+sub open_in {
+    my ($f) = @_;
+    if ($is_std->($f)) { return \*STDIN }
+    open(my $h, '<', $f) or die "can't open $f$!\n";
+    return $h;
 }
 
-exit;
+sub open_out {
+    my ($f, @ins) = @_;
+    if ($is_std->($f)) { binmode STDOUT; return \*STDOUT }
+    if (-e $f) {
+        my $o = abs_path($f);
+        for my $i (@ins) {
+            next if $is_std->($i);
+            my $a = abs_path($i);
+            die "pcop: $f is also an input file; choose another output name\n"
+                if defined $a && defined $o && $a eq $o;
+        }
+    }
+    open(my $h, '>', $f) or die "can't open $f $!\n";
+    return $h;
+}
+
+sub out_name {
+    my ($pat, $in, $n) = @_;
+    my $base = basename($in);
+    (my $name = $base) =~ s/\.[^.]*$//;
+    my ($ext) = $base =~ /\.([^.]*)$/;
+    $ext = '' unless defined $ext;
+    my $dir = dirname($in);
+    my $o = $pat;
+    $o =~ s/\{name\}/$name/g;
+    $o =~ s/\{base\}/$base/g;
+    $o =~ s/\{ext\}/$ext/g;
+    $o =~ s/\{dir\}/$dir/g;
+    $o =~ s/\{n\}/$n/g;
+    die "pcop: --each=$pat gives the input file $in itself as output\n" if $o eq $in;
+    return $o;
+}
+
+sub fmt {
+    my ($v) = @_;
+    no warnings;
+    return sprintf($opt{F}, $v);
+}
+
+# ----------------------------------------------------------------- plots ---
+
+sub plot_add { $PLOT .= $_[0] if defined $PLOT }
+
+# A new set (another file, another saved fit) in the plot data.
+sub plot_break { $PLOT .= "&\n" if defined $PLOT && $PLOT =~ /\d/ && $PLOT !~ /&\n\z/ }
+
+sub plot_device {
+    my ($f) = @_;
+    my ($ext) = $f =~ /\.([^.\/]+)$/;
+    my $d = defined $ext ? $DEVICE{ lc $ext } : undef;
+    die "pcop: --plotfile=$f: name it .pdf, .eps, .ps, .svg, .png or .tiff\n" unless $d;
+    return $d;
+}
+
+# plot-go: $PCOP_PLOT_GO if set (empty: none), else on PATH, else next to
+# pcop (an engine's bin directory), else in the engines' own bin directories.
+sub find_plotgo {
+    if (defined $ENV{PCOP_PLOT_GO}) {
+        my $p = $ENV{PCOP_PLOT_GO};
+        return length $p && -x $p ? $p : undef;
+    }
+    for my $d (split(/:/, $ENV{PATH} // ''), dirname(abs_path($0) // $0),
+               '/opt/onefite-go/bin', '/opt/onefite-rakupp/bin') {
+        next unless length $d;
+        return "$d/plot-go" if -f "$d/plot-go" && -x _;
+    }
+    return undef;
+}
+
+# make_plot(OUT, INPUTS, [PLOTFILE]): draws the rows written for OUT (what
+# pcop sent to xmgrace) with plot-go, as pcop's -p TYPE: -nxy (one set per
+# column after x) or -settype TYPE; "&" between files or fits. The plot
+# file: --plotfile, else OUT (or the first input, with output to stdout)
+# with its extension changed to .pdf.
+sub make_plot {
+    my ($out, $ins, $plotfile) = @_;
+    return unless defined $PLOT;
+    my $data = $PLOT;
+    $PLOT = '';
+    unless ($data =~ /\d/) { warn "pcop: -p: no rows to plot\n"; return }
+    unless (defined $plotfile) {
+        my $base = !$is_std->($out) ? $out
+                 : (@$ins && !$is_std->($ins->[0])) ? $ins->[0] : 'pcop';
+        ($plotfile = $base) =~ s/\.[^.\/]*$//;
+        $plotfile .= '.pdf';
+        $plotfile =~ s/\.pdf$/-plot.pdf/ if grep { $_ eq $plotfile } $out, @$ins;
+    }
+    my $device = plot_device($plotfile);
+    my $pg = find_plotgo();
+    unless ($pg) {
+        warn "pcop: -p: plot-go (OFE-Plot) not found on PATH or next to pcop; no plot\n";
+        return;
+    }
+    require File::Temp;
+    my $tmp = File::Temp->new(TEMPLATE => 'pcop-plot-XXXXXX', SUFFIX => '.dat', TMPDIR => 1);
+    print $tmp $data;
+    close $tmp;
+    my @set = lc $opt{p} eq 'nxy' ? ('-nxy', "$tmp") : ('-settype', lc $opt{p}, "$tmp");
+    my $rc = system($pg, @set, '-hdevice', $device, '-hardcopy', '-printfile', $plotfile);
+    if ($rc == 0 && -s $plotfile) { warn "pcop: plot written to $plotfile\n" }
+    else { warn "pcop: -p: plot-go could not draw $plotfile\n" }
+}
+
+# ------------------------------------------------------------- formulas ---
+
+# Turns a column text into Perl code, as pcop does (c3 -> $c[3-1], lnb ->
+# $ln), after replacing saved-fit names (%$names), err(NAME), pmin/pmax/
+# free(NAME) and fK.cN (file K's column N with --join). In --safe mode the
+# text must pass OFE's condition grammar (the fit-if calculator) and the code
+# is rebuilt from its tokens.
+sub translate {
+    my ($text, $names) = @_;
+    $names ||= {};
+    return safe_translate($text, $names) if $SAFE;
+    my @hold;
+    my $hold = sub { push @hold, $_[0]; "\x01" . $#hold . "\x02" };
+    my $t = $text;
+    $t =~ s/\b(err|pmin|pmax|free)\(\s*([A-Za-z_]\w*)\s*\)/
+        exists $names->{$2} ? $hold->(fn_var($1, $2)) : "$1($2)"/ge;
+    if (%$names) {
+        $t =~ s/(?<![\$\@%&\w])([A-Za-z_]\w*)(?!\w)(?!\s*\()/
+            exists $names->{$1} ? $hold->(name_var($1)) : $1/ge;
+    }
+    $t =~ s/\bf(\d+)\.c(\d+)\b/$hold->("\$F[" . ($1 - 1) . "][" . ($2 - 1) . "]")/ge;
+    $t =~ s/c(\d+)/\$c[$1-1]/g;
+    $t =~ s/lnb/\$ln/g;
+    $t =~ s/\x01(\d+)\x02/$hold[$1]/g;
+    return $t;
+}
+
+sub qkey { my $k = shift; $k =~ s/([\\'])/\\$1/g; "'$k'" }
+sub name_var { '$V{' . qkey($_[0]) . '}' }
+sub fn_var {
+    my ($fn, $n) = @_;
+    my %h = (err => 'E', pmin => 'PMIN', pmax => 'PMAX', free => 'FREE');
+    return '$' . $h{$fn} . '{' . qkey($n) . '}';
+}
+
+sub safe_translate {
+    my ($text, $names) = @_;
+    my @tok;
+    my $s = $text;
+    while (length $s) {
+        if    ($s =~ s/^\s+//) { next }
+        elsif ($s =~ s/^((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)//) { push @tok, [num => $1] }
+        elsif ($s =~ s/^(\*\*|<=|>=|==|!=|&&|\|\||[-+*\/%<>()!,])//) { push @tok, [op => $1] }
+        elsif ($s =~ s/^([A-Za-z_]\w*(?:\.c\d+)?)//) { push @tok, [id => $1] }
+        else { die "pcop --safe: '$text' is not a formula of the OFE calculator (at '$s')\n" }
+    }
+    my $pos = 0;
+    my $peek = sub { $pos < @tok ? $tok[$pos] : [eof => ''] };
+    my $take = sub { $tok[$pos++] };
+    my $is = sub { my $t = $peek->(); $t->[0] eq $_[0] && (!defined $_[1] || $t->[1] eq $_[1]) };
+    my $bad = sub { die "pcop --safe: '$text' is not a formula of the OFE calculator ($_[0])\n" };
+    my ($expr, $or, $and, $not, $cmp, $add, $mul, $unary, $pow, $primary);
+    $or = sub {
+        my $e = $and->();
+        while ($is->(id => 'or') || $is->(op => '||')) { $take->(); $e = "($e || " . $and->() . ")" }
+        $e;
+    };
+    $and = sub {
+        my $e = $not->();
+        while ($is->(id => 'and') || $is->(op => '&&')) { $take->(); $e = "($e && " . $not->() . ")" }
+        $e;
+    };
+    $not = sub {
+        if ($is->(id => 'not') || $is->(op => '!')) { $take->(); return '(!' . $not->() . ')' }
+        $cmp->();
+    };
+    $cmp = sub {
+        my $e = $add->();
+        my $t = $peek->();
+        if ($t->[0] eq 'op' && $t->[1] =~ /^(<=|>=|==|!=|<|>)$/) {
+            $take->();
+            $e = "(($e $t->[1] " . $add->() . ") ? 1 : 0)";
+        }
+        $e;
+    };
+    $add = sub {
+        my $e = $mul->();
+        while ($is->(op => '+') || $is->(op => '-')) { my $o = $take->()->[1]; $e = "($e $o " . $mul->() . ")" }
+        $e;
+    };
+    $mul = sub {
+        my $e = $unary->();
+        while ($is->(op => '*') || $is->(op => '/') || $is->(op => '%')) {
+            my $o = $take->()->[1];
+            $e = "($e $o " . $unary->() . ")";
+        }
+        $e;
+    };
+    $unary = sub {
+        if ($is->(op => '-') || $is->(op => '+')) { my $o = $take->()->[1]; return "($o" . $unary->() . ')' }
+        $pow->();
+    };
+    $pow = sub {
+        my $e = $primary->();
+        if ($is->(op => '**')) { $take->(); $e = "($e ** " . $unary->() . ")" }
+        $e;
+    };
+    $primary = sub {
+        my $t = $take->() or $bad->('it ends too early');
+        if ($t->[0] eq 'num') { return $t->[1] }
+        if ($t->[0] eq 'op' && $t->[1] eq '(') {
+            my $e = $or->();
+            $is->(op => ')') or $bad->('a ( is not closed');
+            $take->();
+            return "($e)";
+        }
+        $bad->("unexpected '$t->[1]'") unless $t->[0] eq 'id';
+        my $id = $t->[1];
+        if ($is->(op => '(')) {
+            $take->();
+            if ($id =~ /^(err|pmin|pmax|free)$/) {
+                my $n = $take->();
+                $bad->("$id() takes a parameter name")
+                    unless $n && $n->[0] eq 'id' && exists $names->{$n->[1]};
+                $is->(op => ')') or $bad->("$id() takes one parameter name");
+                $take->();
+                return fn_var($id, $n->[1]);
+            }
+            $bad->("unknown function $id") unless grep { $_ eq $id } @SAFE_FN;
+            my @args = ($or->());
+            while ($is->(op => ',')) { $take->(); push @args, $or->() }
+            $is->(op => ')') or $bad->("$id( is not closed");
+            $take->();
+            my $want = $id eq 'atan2' ? 2 : 1;
+            $bad->("$id takes $want argument" . ($want > 1 ? 's' : '')) unless @args == $want;
+            return "atan2($args[0], $args[1])" if $id eq 'atan2';
+            return "(log($args[0])/log(10))" if $id eq 'log10';
+            return "$id($args[0])";
+        }
+        return '$c[' . ($1 - 1) . ']' if $id =~ /^c(\d+)$/ && $1 > 0;
+        return '$F[' . ($1 - 1) . '][' . ($2 - 1) . ']' if $id =~ /^f(\d+)\.c(\d+)$/ && $1 > 0 && $2 > 0;
+        return '$ln' if $id eq 'lnb';
+        return name_var($id) if exists $names->{$id};
+        $bad->("unknown name $id");
+    };
+    $bad->('it is empty') unless @tok;
+    my $code = $or->();
+    $bad->("unexpected '" . $peek->()->[1] . "'") if $pos < @tok;
+    return $code;
+}
+
+# compile(TEXT, NAMES): one Perl sub per column, made once. The sub runs in
+# package main with strict off, like pcop's eval, so formulas keep pcop's
+# variables and any Perl (in --safe mode only the calculator's).
+sub compile {
+    my ($text, $names) = @_;
+    my $code = translate($text, $names);
+    my $sub = compile_code($code);
+    die "pcop: column '$text' is not valid Perl: $@" unless $sub;
+    return $sub;
+}
+
+sub compile_code {
+    my ($code) = @_;
+    package main;
+    no strict;
+    no warnings;
+    return eval "sub { $code\n }";
+}
+
+# row_sub(COLUMNS, NAMES): one sub for a whole output row, every column's
+# code inlined in its own eval block (an error gives that column 0, as pcop's
+# eval did), formatted with -F, each value followed by a space, as pcop
+# prints. Each column is compiled alone first, so an invalid one is named.
+our $FMT;
+sub row_sub {
+    my ($cols, $names) = @_;
+    my @code = map { compile($_, $names); translate($_, $names) } @$cols;
+    $FMT = $opt{F};
+    my $body = "my \$o = ''; my \$v;\n";
+    for my $j (0 .. $#code) {
+        $body .= "\$v = eval { $code[$j]\n }; main::_failed($j) if \$@;\n"
+               . "\$o .= sprintf(\$main::FMT, \$v) . ' ';\n";
+    }
+    $body .= "\$o . \"\\n\";";
+    my $sub = compile_code($body) or die "pcop: internal error building the row: $@";
+    our @ROWCOLS = @$cols;
+    return $sub;
+}
+sub _failed {
+    my ($j) = @_;
+    return if $warned_runtime++;
+    our @ROWCOLS;
+    (my $m = $@) =~ s/ at \(eval \d+\) line \d+(?:, <[^>]*> line \d+)?\.?\n?//;
+    chomp $m;
+    warn "pcop: '$ROWCOLS[$j]': $m (printed as 0; later errors not shown)\n";
+}
+
+# Runs a compiled column; an error gives undef (printed 0, as pcop's eval
+# gave), reported once on stderr.
+sub call {
+    my ($sub, $text) = @_;
+    my $v;
+    {
+        no warnings;
+        $v = eval { $sub->() };
+    }
+    if ($@ && !$warned_runtime++) {
+        (my $m = $@) =~ s/ at \(eval \d+\) line \d+(?:, <[^>]*> line \d+)?\.?\n?//;
+        chomp $m;
+        warn "pcop: '$text': $m (printed as 0; later errors not shown)\n";
+    }
+    return $v;
+}
+
+sub provenance {
+    my ($fh, $what, $ins, $cols) = @_;
+    return if defined $opt{prov} && !$opt{prov};
+    print $fh "# pcop $VERSION $what: " . join(' ', @$ins) . "\n";
+    print $fh "# columns: " . join(' ', map { "'$_'" } @$cols) . "\n" if @$cols;
+}
+
+# ----------------------------------------------------------------- pcop ---
+
+# pcop's -C, line for line: c1 runs from i to f in steps of s (each a Perl
+# expression, re-evaluated every step as pcop did); the first column given
+# is a placeholder for c1, the others are computed in order, so a column can
+# use the ones before it.
+sub run_create {
+    my ($out, $cols) = @_;
+    my $fh = open_out($out);
+    print $fh $opt{header} if $opt{header};
+    my ($i0, $s0, $f0) = split(':', $opt{create});
+    my @sub = map { compile($cols->[$_]) } 1 .. $#$cols;
+    # pcop evaluates i, s and f as plain Perl (no cN); --safe: the calculator
+    my ($ei, $es, $ef) = map {
+        my $t = $_;
+        !defined $t ? sub { undef }
+            : $SAFE ? compile($t)
+            : (compile_code($t) || die "pcop: -C value '$t' is not valid Perl: $@");
+    } ($i0, $s0, $f0);
+    no warnings;
+    for (my $k = call($ei, $i0); $k <= call($ef, $f0); $k += call($es, $s0)) {
+        my $r = fmt($k) . " ";
+        $c[0] = $k;
+        $c[$_] = call($sub[$_ - 1], $cols->[$_]) for 1 .. $#$cols;
+        $r .= fmt($c[$_]) . " " for 1 .. $#$cols;
+        $r .= "\n";
+        print $fh $r;
+        plot_add($r);
+    }
+    print $fh $opt{footer} if $opt{footer};
+    close $fh unless $is_std->($out);
+    make_plot($out, [], $opt{plotfile});
+}
+
+# pcop's file mode, line for line, including its comment and range rules.
+sub run_pcop {
+    my ($in, $out, $cols) = @_;
+    my $fin = open_in($in);
+    my $fh = open_out($out, $in);
+    my $row = row_sub($cols);
+    my $cm = defined $opt{comment} ? $opt{comment} : '';
+    my $comment_start = qr/^[\s|\t]*[\#|$cm]/;
+    my $comment_any = qr/\s*[\#|$cm]/;
+    my ($b, $e) = ($opt{b}, $opt{e});
+    $i = 0;
+    $ln = 0;
+    print $fh $opt{header} if $opt{header};
+    while (defined($line = <$fin>)) {
+        $i++;
+        local $_ = $line;
+        my $in_range = $i >= $b && $i <= $e;
+        my $is_comment = $line =~ $comment_start;
+        if ($in_range && !$is_comment) {
+            if ($line =~ /\d+/) {
+                (my $l = $line) =~ s/^[ |\t]+//;
+                @c = split /[\s|\t]+/, $l;
+                my $r;
+                { no warnings; $r = $row->(); }
+                print $fh $r;
+                plot_add($r);
+                $ln++;
+            }
+            else {
+                print $fh "#$line" unless $opt{clean};
+            }
+        }
+        if ($in_range && $is_comment) {
+            print $fh $line unless $opt{clean};
+        }
+        else {
+            # lines outside -b..-e go to the plot as pcop sent them to xmgrace
+            if ($i < $b) {
+                if ($line =~ $comment_any) { unless ($opt{clean}) { print $fh $line; plot_add($line) } }
+                else { unless ($opt{nt} || $opt{ntb}) { print $fh $line; plot_add($line) } }
+            }
+            if ($i > $e) {
+                if ($line =~ $comment_any) { unless ($opt{clean}) { print $fh $line; plot_add($line) } }
+                else { unless ($opt{nb} || $opt{ntb}) { print $fh $line; plot_add($line) } }
+            }
+        }
+    }
+    print $fh $opt{footer} if $opt{footer};
+    close $fh unless $is_std->($out);
+    make_plot($out, [$in], $opt{each} && defined $opt{plotfile} ? out_name($opt{plotfile}, $in, $EACH_N) : $opt{plotfile});
+}
+
+# ---------------------------------------------------- several data files ---
+
+# Data rows of one file: lines inside -b..-e that hold a number and are not
+# comments (pcop's rules), split as pcop splits them.
+sub data_rows {
+    my ($f) = @_;
+    my $fin = open_in($f);
+    my $cm = defined $opt{comment} ? $opt{comment} : '';
+    my $comment_start = qr/^[\s|\t]*[\#|$cm]/;
+    my ($n, @rows) = (0);
+    while (my $l = <$fin>) {
+        $n++;
+        next if $n < $opt{b} || $n > $opt{e};
+        next if $l =~ $comment_start || $l !~ /\d+/;
+        $l =~ s/^[ |\t]+//;
+        push @rows, [split /[\s|\t]+/, $l];
+    }
+    return \@rows;
+}
+
+sub block_head {
+    my ($fh, $n, $tag) = @_;
+    print $fh "\n\n" if $n > 1;
+    print $fh "# DATA dum = $n\n# TAG = $tag\n";
+}
+
+sub tag_of { my $b = basename($_[0]); $b =~ s/\.[^.]*$//; $b =~ s/[\s,]+/_/g; $b eq '' || $b eq '-' ? 'stdin' : $b }
+
+# Side by side (ccat + pcop): row n of every file in one row, columns
+# numbered straight through, or lined up by the --key column.
+sub run_join {
+    my ($ins, $out, $cols) = @_;
+    my @rows = map { data_rows($_) } @$ins;
+    my @lined;
+    if (defined $opt{key}) {
+        my ($k) = $opt{key} =~ /^c(\d+)$/ or die "pcop: --key takes a column, as c1\n";
+        my $key = sub { my $v = $_[0][$k - 1]; defined $v ? sprintf('%.12g', $v) : '' };
+        my @idx = map { my %h; for my $r (@$_) { $h{$key->($r)} //= $r } \%h } @rows;
+        my $dropped = 0;
+        ROW: for my $r (@{ $rows[0] }) {
+            my $kv = $key->($r);
+            my @parts = ($r);
+            for my $f (1 .. $#rows) {
+                my $m = $idx[$f]{$kv};
+                unless ($m) { $dropped++; next ROW }
+                push @parts, $m;
+            }
+            push @lined, \@parts;
+        }
+        warn "pcop: $dropped row(s) of $ins->[0] have no matching $opt{key} in every file; left out\n" if $dropped;
+    }
+    else {
+        my @n = map { scalar @$_ } @rows;
+        for my $f (1 .. $#rows) {
+            die "pcop: $ins->[0] has $n[0] data lines but $ins->[$f] has $n[$f]; use --key=cN to line them up\n"
+                if $n[$f] != $n[0];
+        }
+        for my $r (0 .. $n[0] - 1) { push @lined, [map { $_->[$r] } @rows] }
+    }
+    my $fh = open_out($out, @$ins);
+    my $row = row_sub($cols);
+    print $fh $opt{header} if $opt{header};
+    provenance($fh, 'joined', $ins, $cols);
+    block_head($fh, 1, tag_of($out eq '.' || $out =~ /^-/ ? $ins->[0] : $out)) if $opt{data};
+    $ln = 0;
+    for my $parts (@lined) {
+        @F = @$parts;
+        @c = map { @$_ } @$parts;
+        my $r;
+        { no warnings; $r = $row->(); }
+        print $fh $r;
+        plot_add($r);
+        $ln++;
+    }
+    print $fh $opt{footer} if $opt{footer};
+    close $fh unless $is_std->($out);
+    make_plot($out, $ins, $opt{plotfile});
+}
+
+# All files into one table: each file's rows in turn, under a comment naming
+# it (or a # DATA/# TAG block header with --data); lnb restarts per file;
+# file and fnb give its name and number.
+sub run_stack {
+    my ($ins, $out, $cols) = @_;
+    my $names = { file => 1, fnb => 1 };
+    my $fh = open_out($out, @$ins);
+    no_text_plot($cols);
+    my @sub = map { compile($_, $names) } @$cols;
+    print $fh $opt{header} if $opt{header};
+    provenance($fh, 'stacked', $ins, $cols);
+    my $n = 0;
+    for my $f (@$ins) {
+        $n++;
+        my $rows = data_rows($f);
+        %V = (file => $f, fnb => $n);
+        if ($opt{data}) { block_head($fh, $n, tag_of($f)) }
+        else { print $fh "# $f\n" }
+        plot_break();
+        $ln = 0;
+        for my $r (@$rows) {
+            @c = @$r;
+            print_cols($fh, \@sub, $cols, $names);
+            $ln++;
+        }
+    }
+    print $fh $opt{footer} if $opt{footer};
+    close $fh unless $is_std->($out);
+    make_plot($out, $ins, $opt{plotfile});
+}
+
+# A column that is only a text name (TAG, file) is printed as text, not
+# through -F.
+sub print_cols {
+    my ($fh, $subs, $cols, $text_names) = @_;
+    my $r = '';
+    for my $j (0 .. $#$subs) {
+        my $t = $cols->[$j];
+        $t =~ s/^\s+|\s+$//g;
+        if ($text_names && ($t eq 'TAG' || $t eq 'file') && exists $V{$t}) {
+            $r .= "$V{$t} ";
+            next;
+        }
+        $r .= fmt(call($subs->[$j], $cols->[$j])) . " ";
+        if ($opt{err} && $t ne 'TAG' && $t ne 'file') {
+            $r .= fmt(propagate($subs->[$j], $cols->[$j])) . " ";
+        }
+    }
+    $r .= "\n";
+    print $fh $r;
+    plot_add($r);
+}
+
+# -p cannot draw a text column (TAG, file).
+sub no_text_plot {
+    my ($cols) = @_;
+    return unless defined $PLOT;
+    for (@$cols) {
+        (my $t = $_) =~ s/^\s+|\s+$//g;
+        die "pcop: -p: column $t is text and cannot be plotted; leave it out (or use nb, fnb)\n"
+            if $t eq 'TAG' || $t eq 'file';
+    }
+}
+
+# ----------------------------------------------------------- saved fits ---
+
+sub read_fit {
+    my ($f) = @_;
+    my $fin = open_in($f);
+    local $/;
+    my $text = <$fin>;
+    my $d = eval { JSON::PP->new->utf8->decode($text) };
+    die "pcop: $f is not a saved fit (JSON): $@" unless ref $d eq 'HASH';
+    $d->{'.raw-utf8'} = 1 if $text =~ /[\x80-\xff]/;
+    return $d;
+}
+
+sub param_names {
+    my ($d) = @_;
+    my $p = defined $d->{Parameters} ? $d->{Parameters} : '';
+    return grep { length } map { s/^\s+|\s+$//gr } split /,/, $p;
+}
+
+sub split_row {
+    my ($l) = @_;
+    $l =~ s/^#\s*//;
+    return map { s/^\s+|\s+$//gr } ($l =~ /,/ ? split(/,/, $l) : split(/\s+/, $l));
+}
+
+# The blocks of a saved fit, in order: for each, its TAG, the fit-results row
+# (TAG, Npts, chi2, the block header values, each parameter and its error)
+# and, from par-tables, each parameter's min, max and free.
+sub fit_blocks {
+    my ($d, $f) = @_;
+    my @pn = param_names($d);
+    my $fr = defined $d->{'fit-results'} && $d->{'fit-results'} =~ /\S/ ? $d->{'fit-results'}
+           : defined $d->{SimulFitOutput} ? $d->{SimulFitOutput} : '';
+    my @lines = grep { /\S/ } split /\n/, $fr;
+    die "pcop: $f has no fit results (fit it first)\n" unless @lines && $lines[0] =~ /^#/;
+    my @head = split_row(shift @lines);
+    my $pt = ref $d->{'par-tables'} eq 'ARRAY' ? $d->{'par-tables'} : [];
+    my @blocks;
+    for my $bn (0 .. $#lines) {
+        my @v = split_row($lines[$bn]);
+        my (%val, %err, @names);
+        for my $j (0 .. $#head) {
+            my $h = $head[$j];
+            next if $h =~ /^\W*err$/;   # ±err (or +-err) after a parameter
+            my $is_par = grep { $_ eq $h } @pn;
+            $val{$h} = $v[$j];
+            push @names, $h;
+            if ($is_par && $j < $#head && $head[$j + 1] =~ /err$/) { $err{$h} = $v[$j + 1] }
+        }
+        my (%min, %max, %free);
+        my $tab = $pt->[$bn];
+        for my $k (0 .. $#pn) {
+            my $p = $pn[$k];
+            my $row = ref $tab eq 'ARRAY' ? (grep { ref $_ eq 'HASH' && ($_->{name} // '') eq $p } @$tab)[0] : undef;
+            $min{$p}  = $row ? $row->{min} : $d->{"Pmin$k"};
+            $max{$p}  = $row ? $row->{max} : $d->{"Pmax$k"};
+            $free{$p} = $row ? ($row->{free} ? 1 : 0)
+                             : ((defined $d->{"F$k"} && $d->{"F$k"} =~ /fix/i) ? 0 : 1);
+            $err{$p} = $row->{err} if !defined $err{$p} && $row;
+            $err{$p} = 0 if !$free{$p} && !defined $err{$p};
+        }
+        push @blocks, { tag => $val{TAG}, cols => \@v, val => \%val, err => \%err,
+                        min => \%min, max => \%max, free => \%free, n => $bn + 1 };
+    }
+    return { params => \@pn, head => \@head, blocks => \@blocks };
+}
+
+# Saved fits: one output row per block; a formula sees the block's
+# fit-results columns as c1, c2, ... (c1 is the TAG), and by name: TAG, Npts,
+# chi2, the header values (as dum_1), each parameter, err(P), pmin(P),
+# pmax(P), free(P), file, fnb (file number) and nb (block number).
+sub run_fits {
+    my ($ins, $out, $cols) = @_;
+    my @fits = map { [$_, fit_blocks(read_fit($_), $_)] } @$ins;
+    my %names = (file => 1, fnb => 1, nb => 1);
+    for my $ft (@fits) { $names{$_} = 1 for keys %{ $ft->[1]{blocks}[0]{val} || {} }, @{ $ft->[1]{params} } }
+    my %params = map { $_ => 1 } map { @{ $_->[1]{params} } } @fits;
+    our %PARAMS = %params;
+    my $fh = open_out($out, @$ins);
+    binmode $fh, ':encoding(UTF-8)';   # TAGs and names come decoded from JSON
+    no_text_plot($cols);
+    my @sub = map { compile($_, \%names) } @$cols;
+    print $fh $opt{header} if $opt{header};
+    provenance($fh, 'saved fits', $ins, $cols);
+    my $fn = 0;
+    for my $ft (@fits) {
+        $fn++;
+        my ($f, $fit) = @$ft;
+        if ($opt{data}) { block_head($fh, $fn, tag_of($f)) }
+        elsif (@fits > 1) { print $fh "# $f\n" }
+        plot_break();
+        $ln = 0;
+        for my $blk (@{ $fit->{blocks} }) {
+            @c = @{ $blk->{cols} };
+            %V = (%{ $blk->{val} }, file => $f, fnb => $fn, nb => $blk->{n});
+            %E = %{ $blk->{err} };
+            %PMIN = %{ $blk->{min} };
+            %PMAX = %{ $blk->{max} };
+            %FREE = %{ $blk->{free} };
+            print_cols($fh, \@sub, $cols, 1);
+            $ln++;
+        }
+    }
+    print $fh $opt{footer} if $opt{footer};
+    close $fh unless $is_std->($out);
+    make_plot($out, $ins, $opt{each} && defined $opt{plotfile} ? out_name($opt{plotfile}, $ins->[0], $EACH_N) : $opt{plotfile});
+}
+
+# --err: the error of a column from the parameters' errors, each free
+# parameter varied by a hundredth of its error (central difference), added in
+# quadrature. Correlations between parameters are not in a saved fit and are
+# not taken into account; fixed parameters count as exact.
+sub propagate {
+    my ($sub, $text) = @_;
+    our %PARAMS;
+    my $sum = 0;
+    for my $p (keys %PARAMS) {
+        next unless exists $V{$p} && $FREE{$p};
+        my $e = $E{$p};
+        next unless defined $e && $e =~ /\d/ && $e != 0;
+        my $v = $V{$p};
+        my $h = abs($e) / 100;
+        local $V{$p} = $v + $h;
+        my $up = call($sub, $text);
+        $V{$p} = $v - $h;
+        my $dn = call($sub, $text);
+        return undef unless defined $up && defined $dn;
+        $sum += (($up - $dn) / (2 * $h) * $e)**2;
+    }
+    return sqrt($sum);
+}
+
+# --diff A.json B.json OUT: the two fits' blocks matched by TAG; for each
+# block chi2 and every parameter: A, B, B-A and (B-A)/A.
+sub run_diff {
+    my ($fa, $fb, $out) = @_;
+    my $A = fit_blocks(read_fit($fa), $fa);
+    my $B = fit_blocks(read_fit($fb), $fb);
+    my %bb = map { $_->{tag} => $_ } @{ $B->{blocks} };
+    my $fh = open_out($out, $fa, $fb);
+    binmode $fh, ':encoding(UTF-8)';
+    print $fh $opt{header} if $opt{header};
+    provenance($fh, 'diff', [$fa, $fb], []);
+    print $fh "# TAG name A B B-A (B-A)/A\n";
+    my @missing;
+    for my $a (@{ $A->{blocks} }) {
+        my $b = delete $bb{ $a->{tag} };
+        unless ($b) { push @missing, "$a->{tag} (only in $fa)"; next }
+        for my $name ('chi2', @{ $A->{params} }) {
+            next unless exists $b->{val}{$name};
+            my ($x, $y) = ($a->{val}{$name}, $b->{val}{$name});
+            no warnings;
+            my $d = $y - $x;
+            my $r = $x != 0 ? $d / $x : ($d == 0 ? 0 : 'inf');
+            print $fh join(' ', $a->{tag}, $name, fmt($x), fmt($y), fmt($d), $r eq 'inf' ? 'inf' : fmt($r)) . "\n";
+        }
+    }
+    push @missing, map { "$_ (only in $fb)" } sort keys %bb;
+    warn "pcop: blocks not in both fits: @missing\n" if @missing;
+    print $fh $opt{footer} if $opt{footer};
+    close $fh unless $is_std->($out);
+}
+
+# --set: a copy of a saved fit with changed settings; the input is never
+# changed. NAME=VALUE sets a parameter's start value, NAME.min, NAME.max,
+# NAME.free (1/0) - in the top-level PvalN/PminN/PmaxN/FN the engines start
+# from, and in every block's par-tables entry (as OFE-GUI's parameter table
+# writes an edit); TAG:NAME=VALUE only that block's par-tables value, which
+# the engines use to start that block in an individual fit; any other
+# KEY=VALUE sets that top-level setting (as FitMethods=simp min).
+sub run_set {
+    my ($in, $out, $sets) = @_;
+    my $d = read_fit($in);
+    my @pn = param_names($d);
+    my %pi = map { $pn[$_] => $_ } 0 .. $#pn;
+    my $pt = ref $d->{'par-tables'} eq 'ARRAY' ? $d->{'par-tables'} : [];
+    my @tags = ref $d->{Tags} eq 'ARRAY' ? @{ $d->{Tags} } : ();
+    for my $s (@$sets) {
+        my ($lhs, $val) = $s =~ /^([^=]+)=(.*)$/s or die "pcop: --set takes NAME=VALUE, not '$s'\n";
+        $lhs =~ s/^\s+|\s+$//g;
+        my $tag;
+        ($tag, $lhs) = ($1, $2) if $lhs =~ /^(.+):([^:]+)$/;
+        my ($name, $field) = $lhs =~ /^(.+?)(?:\.(min|max|free))?$/;
+        if (!exists $pi{$name}) {
+            die "pcop: $name is not a parameter of $in (parameters: @pn)\n" if defined $field || defined $tag;
+            die "pcop: $name is not a setting of $in\n" unless exists $d->{$name} && $name ne '.raw-utf8';
+            die "pcop: $name is not a plain setting; it cannot be set here\n" if ref $d->{$name};
+            $d->{$name} = $val;
+            next;
+        }
+        die "pcop: $lhs: a block's own table holds only start values (the engines read min, max and free from the top-level settings); use $name.$field=...\n"
+            if defined $tag && defined $field;
+        $field //= 'value';
+        if ($field eq 'free') {
+            $val =~ /^(1|0|free|fixed|true|false|yes|no)$/i or die "pcop: $lhs takes 1 (free) or 0 (fixed)\n";
+            $val = $val =~ /^(1|free|true|yes)$/i ? 1 : 0;
+        }
+        else {
+            $val =~ /^\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*$/ or die "pcop: $lhs takes a number, not '$val'\n";
+            $val =~ s/^\s+|\s+$//g;
+        }
+        my $k = $pi{$name};
+        my @blocks = 0 .. $#$pt;
+        if (defined $tag) {
+            my ($b) = grep { $tags[$_] eq $tag } 0 .. $#tags;
+            die "pcop: no block $tag in $in (TAGs: @tags)\n" unless defined $b;
+            @blocks = ($b);
+        }
+        else {
+            my %top = (value => "Pval$k", min => "Pmin$k", max => "Pmax$k");
+            if ($field eq 'free') { $d->{"F$k"} = $val ? 'Free' : 'Fixed' }
+            else { $d->{ $top{$field} } = "$val" }
+        }
+        for my $b (@blocks) {
+            next unless ref $pt->[$b] eq 'ARRAY';
+            my ($row) = grep { ref $_ eq 'HASH' && ($_->{name} // '') eq $name } @{ $pt->[$b] };
+            next unless $row;
+            if    ($field eq 'value') { $row->{value} = 0 + $val }
+            elsif ($field eq 'free')  { $row->{free} = $val ? JSON::PP::true : JSON::PP::false }
+            else                      { $row->{$field} = "$val" }
+        }
+    }
+    my $fh = open_out($out, $in);
+    # sorted keys, 2-space indent, "key": value - the engines' layout; non-ASCII
+    # (the ± of fit-results) kept as UTF-8 or as \uXXXX, as the input had it
+    my $enc = JSON::PP->new->canonical->indent->space_after->indent_length(2);
+    $enc = $d->{'.raw-utf8'} ? $enc->utf8 : $enc->ascii;
+    delete $d->{'.raw-utf8'};
+    print $fh $enc->encode($d);
+    close $fh unless $is_std->($out);
+}
 
 sub help {
-print STDERR <<EOF;
-usage: pcop [-clean][-p=xmgrace_data_type][-b=?] [-e=?] [-nt[b]] [-GEF] Ifname Ofname columns...
-       pcop [-GEF] [-C=i:s:f] Ofname columns...
-           options:
-              -clean: remove comment lines
-              -comment= : tell pcop which characters define comment lines (default is #)
-              -header= : header text or HeaderFile=filename
-              -footer= : footer text or FooterFile=filename
-              -p=nxy,xydy,xydxdx,xydydy,xydxdy : xmgr data types
-              -b=lnb1 : begin calculation at line lnb1
-              -e=lnb2 : end calculation at line lnb2
-	      -nt :  remove lines above lnb1
-              -nb :  remove lines below lnb2
-              -ntb: remove lines above (lnb1) and below (lnb2)
-              -F=x: define the format (ex: %10.4e %10.4g) 
-	      -C="i:s:f"   : Create file with first column varies from 
-	             i to f in steps of s. i,f,s may be perl expressions. c1 is i.
-           Ifname : input file name
-                    use . for standard input
-           Ofname : output file name
-                    use . for standard output
-           columns:
-               constant
-               lnb : useful line number
-               c#
-               perl script referring to columns ci (ex: "sin(c1)", or "sin(c2)+lnb**2") 
+    print STDERR <<'EOF';
+usage: pcop [options] Ifname Ofname columns...        (as pcop-orig)
+       pcop [options] -C i:s:f Ofname columns...       (as pcop-orig)
+       pcop [options] a.dat b.dat ... : --in=FILE (repeat) or a quoted glob
+       pcop [options] fit.json|'fits/*.json' Ofname columns...
+       pcop --set NAME=VALUE ... fit.json copy.json
+       pcop --diff --in a.json --in b.json Ofname
 
+  Every command line of the original pcop, kept installed as pcop-orig,
+  gives its output (pcop-orig -h lists its options: -b -e -nt -nb -ntb
+  -clean -comment -header -footer -F -C); formulas are compiled once
+  instead of evaluated on every line.
+    -p TYPE   as pcop-orig, but drawn by plot-go (OFE-Plot, OFE's plot
+              template)
+              into a file instead of an xmgrace window: TYPE nxy (one set
+              per column after x), xy, xydy, xydxdx, xydydy, xydxdy, ...;
+              files or saved fits are sets of their own
+              plot-go: $PCOP_PLOT_GO, PATH, next to pcop, /opt/onefite-go/bin
+    --plotfile=FILE
+              the plot's name (.pdf .eps .ps .svg .png .tiff; with --each a
+              pattern); default OUT (or the input, with output to the
+              terminal) with .pdf for its extension
 
-	   examples:
-	       pcop --footer="this is this file footer\\n\\nwith several lines which will not be considered comment lines" --header="#pcop generated file with (x,sin(x)) points\\n#\\n" -p nxy outfile.txt -C 0:1:360 "sin(c1/45*atan2(1,1))"
-	       pcop -b 3 -p nxy outfile.txt outfile2.txt c1 c2 "cos(c1/45*atan2(1,1))" "(cos(c1/45*atan2(1,1))*cos(c1/45*atan2(1,1))-c2*c2)*exp(-0.006*c1)"
-	       pcop -e 183 -nb -p nxy outfile.txt . c1 c2 "cos(lnb/45*atan2(1,1))" "(cos(lnb/45*atan2(1,1))*cos(lnb/45*atan2(1,1))-c2*c2)*exp(-0.006*lnb)"> another_outfile.txt
-	       pcop --header="#this header has numbers\\n\@another strange line\\n" -C header.txt 0:1:10 "c1*2"
-	       pcop --header="HeaderFile=header.txt" outfile2.txt outfile3.txt c1 c3
-	       pcop --clean -b 6 -F "%10.4g" outfile3.txt outfile4.txt c2 c1 
-	       pcop --clean --comment="@" -b 6 -F "%10.4g" outfile3.txt outfile4.txt c2 c1 
-	       pcop -b 6 outfile3.txt . c2 c1 | pcop -b 6 -nt --clean . outfile5.txt c2 c1
+  Several data files (Ifname a quoted glob like 'run*.dat', or --in=FILE
+  repeated, then Ofname and columns):
+    (default) side by side, as ccat a b | pcop: row n of every file in one
+              row, columns numbered straight through (file 1 c1-c3, file 2
+              c4-...); fK.cN is file K's column N. Comment lines are skipped;
+              files must have the same number of data lines, or:
+    --key=cN  line rows up by the value of column N of each file
+    --stack   all files in one table, one after another, each under a
+              "# FILE" comment; names file (its name), fnb (its number);
+              lnb restarts in each file
+    --each=PATTERN
+              each file on its own, as pcop would, into PATTERN with {name}
+              (file name without extension), {base}, {ext}, {dir}, {n}:
+              pcop --each='{name}-out.dat' 'run*.dat' c1 'c2*2'
+
+  Saved fits (.json; several are read one after another): one row per
+  block. Columns c1, c2, ... are the block's fit-results columns (c1 = TAG,
+  c2 = Npts, c3 = chi2, header values, each parameter and its error); by
+  name: TAG, Npts, chi2, header values (dum_1, ...), parameter names,
+  err(P), pmin(P), pmax(P), free(P) (1 free, 0 fixed), nb (block number),
+  file, fnb. A column that is only TAG or file is printed as text.
+    pcop 'fits/*.json' . TAG dum_1 '1000/dum_1' T11_ 'err(T11_)'
+    --err     after each column its error, from the parameters' errors
+              (free parameters, added in quadrature, no correlations)
+
+  Copy of a saved fit with changes (never in place):
+    --set NAME=VALUE     start value of parameter NAME (every block)
+    --set NAME.min=V / NAME.max=V / NAME.free=1|0
+    --set TAG:NAME=V     only that block's start value (individual fits)
+    --set KEY=VALUE      another top-level setting, as FitMethods='simp min'
+  Comparison:
+    --diff    two saved fits (or one fit from two engines), blocks matched by
+              TAG: TAG name A B B-A (B-A)/A for chi2 and every parameter
+
+  Output:
+    --data    write # DATA dum = N / # TAG = NAME block headers (a file OFE
+              can fit and plot-go can plot); blocks apart by two blank lines
+    --provenance / --noprovenance
+              "# pcop ..." lines naming the inputs and columns (default
+              off; with --data, --stack, several files or saved fits on
+              unless --noprovenance)
+    --safe    restricted formulas: only OFE's fit-if calculator (numbers,
+              cN, fK.cN, lnb, names above, + - * / % **, comparisons,
+              and/or/not, abs int sqrt log log10 exp sin cos atan2), also
+              for -C ranges; anything else is refused before running
+    --version
 EOF
-exit();
-}
-
-sub create {
-#    print "$opt_header";
-    print FILEOUT "$opt_header";
-    my ($i,$s,$f)=split(':',$opt_create);
-#    my ($i,$s,$f)=split(':',$cmd[0]);
-#    print eval("$i"), "\n" ,eval("$f"),"\n",eval("$s"),"\n";
-    my $n=0;
-    for($k=eval($i);$k<=eval($f);$k += eval($s)){
-	$n++;
-	my $out=sprintf($opt_F,$k);
-	print FILEOUT $out . " ";
-	print XMGROUT $out . " " if($opt_p);
-	$c[0]=$k;
-	foreach $icmd (1..$#cmd){
-	    $c[$icmd]=eval($cmd[$icmd]);
-	}
-	foreach $icmd (1..$#cmd){
-	    my $out=sprintf($opt_F,$c[$icmd]);
-	    print FILEOUT $out . " ";
-	    print XMGROUT $out . " " if($opt_p);
-	} 
-	print  FILEOUT "\n";
-	print  XMGROUT "\n" if($opt_p);
-    }
-    print FILEOUT "$opt_footer";
-}
-
-sub process {
-  my $i=0;
-  $ln=0;
-  print FILEOUT "$opt_header";
-  while(<FILEIN>){
-    $i++;
-    my $line = $_;
-    if($i>=$opt_b and $i<=$opt_e and $line !~ /^[\s|\t]*[\#|$opt_comment]/){
-	if($line =~ /\d+/){
-	    $line =~ s/^[ |\t]+//;
-	    my @c=split /[\s|\t]+/,$line;
-	    foreach $j (0..$#cmd){
-		my $out=sprintf($opt_F,eval($cmd[$j]));
-		print FILEOUT $out . " ";
-		print XMGROUT $out . " " if($opt_p);
-	    }
-	    print FILEOUT "\n";
-	    print XMGROUT "\n" if($opt_p);
-	    $ln++;
-	}
-	else{
-	    print FILEOUT "#$line" unless($opt_clean);
-	}
-    }
-    if($i>=$opt_b and $i<=$opt_e and $line =~ /^[\s|\t]*[\#|$opt_comment]/){
-	print FILEOUT "$line" unless($opt_clean);
-    }
-   else{
-	if ($i<$opt_b){
-	    if($line =~ /\s*[\#|$opt_comment]/){
-#    if($line =~ /\s*[\#\@\&a-df-zA-DF-Z_\(\)\[\]]/){
-#      $line =~ s/\s+(.*)/$1/;
-		print FILEOUT $line unless($opt_clean);
-		if($opt_p){
-		    print XMGROUT $line unless($opt_clean);
-		}
-	    }
-	    else {
-		if($opt_p){
-		    print XMGROUT $line unless ($opt_nt or $opt_ntb);
-		}
-		print FILEOUT $line unless ($opt_nt or $opt_ntb);
-	    }
-	}
-	if  ($i>$opt_e){
-	    if($line =~ /\s*[\#|$opt_comment]/){
-#    if($line =~ /\s*[\#\@\&a-df-zA-DF-Z_\(\)\[\]]/){
-#      $line =~ s/\s+(.*)/$1/;
-		print FILEOUT $line unless($opt_clean);
-		if($opt_p){
-		    print XMGROUT $line unless($opt_clean);
-		}
-	    }
-	    else {
-		if($opt_p){
-		    print XMGROUT $line unless ($opt_nb or $opt_ntb);
-		}
-		print FILEOUT $line unless ($opt_nb or $opt_ntb);
-	    }
-	}
-    }
-  }
-#  if($opt_p){
-#    print XMGROUT "&\n";
-#  }
-  print FILEOUT "$opt_footer";
-  close(FILEOUT);
-  close(XMGROUT);
+    exit 0;
 }

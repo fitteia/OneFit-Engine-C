@@ -62,7 +62,9 @@ text is provided in third_party/licenses/gnu/COPYING.LIB. These files retain
 their Free Software Foundation copyright notices and are not relicensed under
 Artistic 2.0.
 
-7. pcop
+7. pcop and pcop-orig
 
-core/onefit-3.1/perl/pcop is original code by Pedro José Oliveira Sebastião
-and is covered by the Artistic License 2.0, like the original OneFit code.
+core/onefit-3.1/perl/pcop-orig (the original pcop) is original code by
+Pedro José Oliveira Sebastião and is covered by the Artistic License 2.0,
+like the original OneFit code. core/onefit-3.1/perl/pcop, built on it, is
+covered by the same license.

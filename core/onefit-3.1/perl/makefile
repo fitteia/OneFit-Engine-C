@@ -19,7 +19,7 @@ clean:
 
 install-pcop:
 	install -d $(BINDIR)
-	install -m 0755 pcop $(BINDIR)
+	install -m 0755 pcop pcop-orig $(BINDIR)
 	install -m 0755 pdf2mp4 $(BINDIR)
 	install -m 0755 epstopdf $(BINDIR)
 
@@ -33,7 +33,7 @@ install:
 	install -m 0755 xonefit $(BINDIR)
 	install -m 0755 x1fit $(ROOTBINDIR)
 	install -m 0644 xonefit.pm $(PERLDIR)
-	install -m 0755 text2excel.pl excel2text.pl parfilt outfilt pcop $(BINDIR)
+	install -m 0755 text2excel.pl excel2text.pl parfilt outfilt pcop pcop-orig $(BINDIR)
 #	cd $(ROOTBINDIR); ln -s $(BINDIR)/xonefit x1fit; ln -s $(BINDIR)/xonefit X1fit; ln -s $(BINDIR)/pcop; ln -s $(BINDIR)/xonefit; 
 	cd $(ROOTBINDIR);  ln -s $(BINDIR)/pcop
 

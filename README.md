@@ -24,7 +24,8 @@ The earliest documented assistance dates to 16 August 2026 for Claude and 21 Aug
     `libonefit-modelos-6.0.0.a`. Depends on `core/onefit-3.1`'s own headers via a relative
     `-I..` - it must stay a structural sibling of `core/onefit-3.1`, wherever this repo itself
     ends up living.
-  - **`core/onefit-3.1/perl/`** - small installed helper scripts: `pcop`, `pdf2mp4` (PDF-to-MP4,
+  - **`core/onefit-3.1/perl/`** - small installed helper scripts: `pcop` (see
+    [pcop](#pcop)), the original `pcop-orig`, `pdf2mp4` (PDF-to-MP4,
     used by `--mp4`), and a vendored `epstopdf` (see [Vendored files](#vendored-files) below).
 - **`local/`** - additional, user-contributed model functions (`libuserlib.a`), documented in
   `META-C.json` (function signatures, parameter ranges, and literature references - this is what
@@ -154,6 +155,53 @@ are already written, that block's plot is missing, and the other blocks
 are still plotted. `gfitn` falls back to gnuplot when neither is
 installed.
 
+## pcop
+
+`pcop` (version 2, December 2026) is the column calculator extended for work
+after a fit, a plain Perl script that `install-pcop` installs into the
+engine's bin directory (so every engine installation has it). The original
+pcop of 2003 is installed next to it, unchanged, as `pcop-orig`.
+
+- **The original's command lines:** every command line of `pcop-orig` gives
+  its output, byte for byte (`tools/test_pcop.t` checks this). Each
+  formula is compiled once instead of evaluated on every line: about four
+  times faster on 200,000 lines. Three differences: a formula that is not
+  valid Perl is refused before any output (`pcop-orig` prints 0 for it), an
+  output file that is also the input is refused (`pcop-orig` empties it),
+  and `-p
+  TYPE` draws the rows pcop sent to xmgrace with `plot-go` (OFE-Plot, with
+  OFE's plot template) into a file - `OUT.pdf`, or `--plotfile=NAME` (.pdf,
+  .eps, .svg, .png, .tiff) - instead of opening an xmgrace window; several
+  files or saved fits are sets of their own. `PCOP_PLOT_GO` names the
+  plot-go to use (empty: none); otherwise PATH, the directory pcop is in,
+  then `/opt/onefite-go/bin` and `/opt/onefite-rakupp/bin`.
+- **Several data files** (a quoted glob like `'run*.dat'`, or `--in=FILE`
+  repeated): side by side by default, like `ccat a b | pcop-orig` but with
+  columns numbered straight through, no line-length or file-count limit,
+  comments skipped and unequal files refused (`--key=cN` lines rows up by
+  a column's value; `fK.cN` is file K's column N); `--stack` puts all files
+  in one table; `--each=PATTERN` writes one output per file
+  (`{name}-out.dat`).
+- **Saved fits (`.json`)**: one row per block, with the parameters by name
+  (`T11_`, `err(T11_)`, `pmin`, `pmax`, `free`), `TAG`, `chi2`, the block
+  header values and the fit-results columns as `c1, c2, ...`; several fits
+  one after another. `--err` adds each column's error from the parameters'
+  (free ones, in quadrature, no correlations).
+- **`--set NAME=VALUE`** writes a copy of a saved fit with new start
+  values, limits, free/fixed or settings, as OFE-GUI's parameter table
+  writes them; the input is never changed. **`--diff`** compares two fits
+  (or one fit from two engines) block by block, matched by TAG.
+- **`--safe`**: formulas must pass OFE's fit-if calculator (numbers,
+  columns, names, arithmetic, comparisons, `and`/`or`/`not`, `abs int sqrt
+  log log10 exp sin cos atan2`) before they run - for a local model or any
+  other caller that must not run arbitrary Perl. Without it, any Perl
+  expression works, as in `pcop-orig`.
+- **`--data`** writes `# DATA dum = N` / `# TAG = NAME` blocks, a file OFE
+  can fit and `plot-go` can plot.
+
+`pcop -h` lists every option with examples. Tests: `make pcop-selftest`
+(part of `make test`).
+
 ## Branches
 
 Two long-lived branches, as in every OneFit-Engine repository:
@@ -259,5 +307,5 @@ carries its own 3-clause BSD-style license.
 The tree also retains GNU getopt sources under the GNU Library General Public
 License (LGPL-2-or-later). Its license text is in
 `third_party/licenses/gnu/COPYING.LIB`; those files are not relicensed by the
-project license. The `core/onefit-3.1/perl/pcop` helper is original OneFit
-code and is covered by Artistic 2.0.
+project license. The `core/onefit-3.1/perl/pcop` and `pcop-orig` helpers are
+original OneFit code and are covered by Artistic 2.0.
