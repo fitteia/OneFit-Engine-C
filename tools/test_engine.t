@@ -67,7 +67,7 @@ sub state {
     is(slurp("$ext/extension.mk"), 'rules', "the base repo's own extensions/ files are back");
     is(slurp("$ext/template/example.c"), 'tmpl', '...all of them');
     is(gitq($c, 'status', '--porcelain', '--untracked-files=no', '--', 'extensions'), '', '...so the base repo is clean');
-    is(gitq($fl, 'remote', 'get-url', 'origin'), 'https://github.com/fitteia/OneFit-Engine-ext-florence.git',
+    is(gitq($fl, 'config', '--get', 'remote.origin.url'), 'https://github.com/fitteia/OneFit-Engine-ext-florence.git',
         "the old repository's URL points at OneFit-Engine-ext-florence");
     like($out, qr/moving the old extensions clone/, 'reported');
 
@@ -96,10 +96,10 @@ sub state {
     }
     my ($rc, $out) = run('migrate', '--c-root', $c);
     is($rc, 0, 'migrate: renamed repository');
-    is(gitq("$c/extensions/florence", 'remote', 'get-url', 'origin'),
+    is(gitq("$c/extensions/florence", 'config', '--get', 'remote.origin.url'),
         'https://github.com/fitteia/OneFit-Engine-ext-florence.git',
         'onefite-ext-florence -> OneFit-Engine-ext-florence');
-    is(gitq("$c/extensions/florence-nag", 'remote', 'get-url', 'origin'),
+    is(gitq("$c/extensions/florence-nag", 'config', '--get', 'remote.origin.url'),
         'git@github.com:fitteia/onefite-ext-florence-nag.git', '...florence-nag left alone');
 }
 
@@ -152,8 +152,15 @@ LIBNUMBER=4.0.4
 -include $(DESTDIR)/etc/engine.mk
 -include $(DESTDIR)/etc/extensions.mk
 CC=cc
-LIB= -L$(DESTDIR)/lib $(EXTERNAL_MODEL_LIBS) -luserlib -lonefit-$(LIBNUMBER) -lonefit-modelos-$(LIBNUMBER) -lonefit-util-$(LIBNUMBER) -lminuit -lgfortran -lm
+LIB= -L$(DESTDIR)/lib $(EXTERNAL_MODEL_LIBS) -luserlib -lonefit-$(LIBNUMBER) -lonefit-modelos-$(LIBNUMBER) -lonefit-util-$(LIBNUMBER) -lminuit $(LIBGFORTRAN) -lgfortran -lm
 MK
+    # as the real per-fit makefile: on macOS Homebrew's libgfortran is not on
+    # the linker's default path
+    if ($^O eq 'darwin') {
+        chomp(my $gcc = `brew --prefix gcc 2>/dev/null` // '');
+        my $mk = slurp("$root/etc/OFE/default/makefile");
+        spew("$root/etc/OFE/default/makefile", "LIBGFORTRAN=-L$gcc/lib/gcc/current\n$mk") if $gcc ne '';
+    }
     my $mkext = sub {
         my ($name, $extra) = @_;
         my $d = "$w/$name";
@@ -223,7 +230,7 @@ MK
     ($rc, $out) = run('install', @pkgrun, '--if-changed');
     is($rc, 0, '--sources: a fresh install from the bundles') or diag $out;
     like($out, qr/extension pkg at \w{7} \(bundled\)/, '...the bundled extension, from its bundle');
-    is(gitq("$c2/extensions/pkg", 'remote', 'get-url', 'origin'), 'https://example.org/pkg.git', '...with origin set to the real repository');
+    is(gitq("$c2/extensions/pkg", 'config', '--get', 'remote.origin.url'), 'https://example.org/pkg.git', '...with origin set to the real repository');
     like(slurp("$root2/etc/engine.json"), qr{"repo" : "https://example.org/pkg.git"}, '...and recorded as such');
 
     my $mtime = (stat "$root2/lib/libonefit-ext-pkg.a")[9];
