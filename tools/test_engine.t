@@ -200,7 +200,7 @@ MK
     my $broken = $mkext->('broken', 1);
     ($rc, $out) = run('install', @common, '--no-default-extensions', '--extension', "good=$good\@main", '--extension', "broken=$broken\@main");
     is($rc, 1, 'an extension calling something nothing defines: the install fails');
-    like($out, qr/the link test failed.*undefined reference to .core_model_that_is_gone/s, '...at the link test, naming the symbol');
+    like($out, qr/the link test failed.*(?:undefined reference to .|Undefined symbols.*"_)core_model_that_is_gone/s, '...at the link test, naming the symbol');   # GNU ld, macOS ld
     like($out, qr/restored the previous engine/, '...and says the old engine is back');
     is(state($root, qw(lib include share etc)), $before, '...byte for byte');
     ok(!-e "$c/extensions/broken", "...removing the checkout it had cloned");
