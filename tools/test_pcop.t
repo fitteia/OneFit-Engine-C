@@ -359,8 +359,15 @@ chmod 0755, "$dir/bin/plot-go";
                     $^X, $NEW, @$args]);
     };
     my (undef, undef, $can) = $limited->(['--version']);
+    # WSL 1 takes the limit but never enforces it: write past it to see
+    my (undef, undef, $probe) = run(['-e', 'exec "/bin/sh", "-c", q{ulimit -f 1 || exit 125; exec "$@"}, "sh", @ARGV',
+        $^X, '-e', '$SIG{XFSZ} = q{IGNORE}; open my $f, q{>}, q{fsize-probe} or exit 3;'
+                 . ' print $f q{x} x 4096; close $f or exit 4; exit 0']);
+    my $enforced = $probe != 0 || (-s 'fsize-probe' // 0) < 4096;
+    unlink 'fsize-probe';
     SKIP: {
         skip 'the shell cannot set a file-size limit', 14 if $can == 125;
+        skip 'this system does not enforce the file-size limit (WSL 1)', 14 unless $enforced;
         my $big = '--header=#' . ('x' x 3000) . '\n';
         my $prev = "previous fit\n";
         my $failed = sub {   # (label, [args], file => content, ...)
