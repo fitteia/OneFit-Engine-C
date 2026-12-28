@@ -464,6 +464,10 @@ SKIP: {
         my $c = tree();
         spew("$c/extensions/registry.json", $json->encode({ schema => 1, extensions => {
             florence => { repo => 'https://github.com/fitteia/OneFit-Engine-ext-florence.git' } } }));
+        # no network: ssh always fails, so the clone stops and the message
+        # names the URL it tried (a machine with GitHub SSH access would
+        # otherwise clone and never print it)
+        local $ENV{GIT_SSH_COMMAND} = 'false';
         my ($rc, $out) = $fetch->($c, '--transport', 'ssh', '--no-default-extensions', '--extension', 'florence');
         like($out, qr/git\@github\.com:fitteia\/OneFit-Engine-ext-florence\.git/, '--transport ssh rewrites a registry https URL');
     }
