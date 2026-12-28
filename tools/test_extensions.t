@@ -181,7 +181,7 @@ SKIP: {
         my $rroot = abs_path($root);
         my $mk = slurp("$root/etc/extensions.mk");
         like($mk, qr/-lonefit-ext-example -lm/, 'extensions.mk: library then extra_libs');
-        like($mk, qr/-I\Q$rroot\E\/include\/ext\/example/, 'extensions.mk: include path');
+        like($mk, qr/-I(?:\Q$root\E|\Q$rroot\E)\/include\/ext\/example/, 'extensions.mk: include path');   # macOS: /var is /private/var
         my $cat = $json->decode(slurp("$c/META-CATALOG.json"));
         ok(exists $cat->{ExampleGain} && exists $cat->{BPP}, 'catalog has base and extension functions');
         is(slurp("$c/META-C.json"), $base_before, 'base catalog never edited');
@@ -207,7 +207,7 @@ SKIP: {
         my $rroot = abs_path($root);
         like(slurp("$root/include/ext/extensions.h"), qr/#include "example\/example\.h"/, 'extensions.h declares the extension via its headers (default)');
         my ($flags) = slurp("$root/etc/extensions.mk") =~ /^EXTERNAL_MODEL_INCLUDES := (.*)$/m;
-        like($flags, qr/-include \Q$rroot\E\/include\/ext\/extensions\.h/, 'extensions.mk force-includes it');
+        like($flags, qr/-include (?:\Q$root\E|\Q$rroot\E)\/include\/ext\/extensions\.h/, 'extensions.mk force-includes it');
         my ($libs) = slurp("$root/etc/extensions.mk") =~ /^EXTERNAL_MODEL_LIBS := (.*)$/m;
         # Like a generated fit: never includes the extension's own header, and
         # is compiled so an undeclared function is an error.
