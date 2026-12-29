@@ -33,7 +33,9 @@ int main(int argc,char **argv) {
 }
 C
 my $binary = "$scratch/harness";
-system('gcc', '-DDEBIAN9', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+# unused functions dropped at link time: GNU ld --gc-sections, macOS ld -dead_strip
+system('gcc', '-DDEBIAN9', '-ffunction-sections', '-fdata-sections',
+    ($^O eq 'darwin' ? '-Wl,-dead_strip' : '-Wl,--gc-sections'),
     "$scratch/harness.c", '-o', $binary, '-lm') == 0 or BAIL_OUT('the harness does not compile');
 
 # run_case(\@args, NAME => value ...): runs the harness in a fresh directory
